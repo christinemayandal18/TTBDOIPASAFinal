@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { supabase } from '../../lib/supabase';
 import { Search, Filter, Trophy, Calendar, FolderOpen, MessageSquare, LayoutGrid, LayoutList, ChevronDown, ChevronUp } from 'lucide-react';
-import CaseHandlerNav from '../CaseHandlerNav';
+import CaseHandlerNav from './CaseHandlerNav';
 import { LinkFolderModal } from '../modals/LinkFolderModal';
 import { UnifiedRemarksModal, UnifiedRemark, UnifiedRemarkReply } from '../modals/UnifiedRemarksModal';
 
@@ -29,36 +30,7 @@ const TYPE_BADGE: Record<string, string> = {
   Copyright: 'bg-yellow-100 text-yellow-800',
 };
 
-const mockCompleted: CompletedCase[] = [
-  {
-    id: 'CR-001', applicationNo: 'CR-2026-001234',
-    title: 'Educational Modules for Sustainable Agriculture',
-    description: 'Comprehensive teaching materials on sustainable farming practices for Filipino farmers.',
-    ipType: 'Copyright', inventorName: 'Prof. Carlos Mendoza',
-    college: 'College of Agriculture and Food Science',
-    department: 'Institute of Agricultural Education',
-    completedDate: '2026-06-15', outcome: 'Copyright Certificate Issued',
-    folderLink: 'https://drive.google.com/drive/folders/example-edu-modules',
-  },
-  {
-    id: 'UM-002', applicationNo: '2-2024-000876',
-    title: 'Smart Irrigation Controller with LoRa Connectivity',
-    description: 'Low-power irrigation control system using LoRa wireless protocol for large-scale rice paddies.',
-    ipType: 'Utility Model', inventorName: 'Dr. Ana Reyes',
-    college: 'College of Engineering and Agro-Industrial Technology',
-    department: 'Dept. of Agricultural Biosystems Engineering',
-    completedDate: '2026-04-20', outcome: 'UM Certificate Issued',
-  },
-  {
-    id: 'TM-002', applicationNo: '4-2024-009834',
-    title: "Oble's Harvest — University Farm Products",
-    description: 'Trademark for the brand name and logo covering agricultural products from the university farm.',
-    ipType: 'Trademark', inventorName: 'Dr. Elena Rosales',
-    college: 'College of Agriculture and Food Science',
-    department: 'University Animal Farm',
-    completedDate: '2026-02-10', outcome: 'Trademark Registered',
-  },
-];
+const mockCompleted: CompletedCase[] = [];
 
 function loadFromStorage(): CompletedCase[] {
   try {

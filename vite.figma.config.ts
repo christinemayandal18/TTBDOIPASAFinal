@@ -83,7 +83,7 @@ export default defineConfig(async (env) =>
 )
 
 async function resolveUserConfig(env: ConfigEnv): Promise<UserConfig> {
-  return typeof userConfig === 'function' ? await userConfig(env) : await userConfig
+  return typeof userConfig === 'function' ? await (userConfig as any)(env) : await userConfig
 }
 
 function isProjectPath(value: unknown): value is string {

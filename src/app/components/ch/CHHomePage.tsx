@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { supabase } from '../../lib/supabase';
 import { useNavigate } from 'react-router';
 import { Calendar, Bell, AlertTriangle, FileText, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import CaseHandlerNav from '../CaseHandlerNav';
+import CaseHandlerNav from './CaseHandlerNav';
 
 interface CalendarEvent {
   id: string; date: string; title: string; type: 'deadline' | 'review' | 'filing' | 'meeting'; caseId?: string;
@@ -13,30 +14,11 @@ interface MyCaseSummary {
   id: string; title: string; stage: string; ipType: string; status: string; deadlineDate?: string;
 }
 
-const MY_EVENTS: CalendarEvent[] = [
-  { id: 'e1', date: '2026-07-12', title: 'PRE-2026-004 Response Deadline', type: 'deadline', caseId: 'PRE-2026-004' },
-  { id: 'e2', date: '2026-07-15', title: 'PRE-2026-001 Draft Review', type: 'review', caseId: 'PRE-2026-001' },
-  { id: 'e3', date: '2026-07-18', title: 'P-001 Substantive Exam Report Due', type: 'deadline', caseId: 'P-001' },
-  { id: 'e4', date: '2026-07-25', title: 'PRE-2026-008 Response Deadline', type: 'deadline', caseId: 'PRE-2026-008' },
-  { id: 'e5', date: '2026-07-28', title: 'Monthly Case Review Meeting', type: 'meeting' },
-];
+const MY_EVENTS: CalendarEvent[] = [];
 
-const MY_FEED: FeedItem[] = [
-  { id: 'f1', timestamp: '2026-07-12T09:30:00', type: 'warning', message: 'PRE-2026-004 deadline is today. Respond promptly.', caseId: 'PRE-2026-004' },
-  { id: 'f2', timestamp: '2026-07-12T08:15:00', type: 'assignment', message: 'You have been assigned a new case: PRE-2026-011.', caseId: 'PRE-2026-011' },
-  { id: 'f3', timestamp: '2026-07-11T15:40:00', type: 'remark', message: 'Admin added a remark on PRE-2026-001: "Please expedite the draft."', caseId: 'PRE-2026-001' },
-  { id: 'f4', timestamp: '2026-07-11T10:20:00', type: 'action', message: 'You advanced PRE-2026-003 to "Endorsed to OC".', caseId: 'PRE-2026-003' },
-  { id: 'f5', timestamp: '2026-07-10T14:05:00', type: 'warning', message: 'PRE-2026-008 deadline approaching in 15 days.', caseId: 'PRE-2026-008' },
-  { id: 'f6', timestamp: '2026-07-10T09:30:00', type: 'remark', message: 'Applicant responded to your document request on PRE-2026-001.', caseId: 'PRE-2026-001' },
-];
+const MY_FEED: FeedItem[] = [];
 
-const MY_CASES: MyCaseSummary[] = [
-  { id: 'PRE-2026-001', title: 'Smart Irrigation System Using IoT Sensors', stage: 'Prior Art Search', ipType: 'Patent', status: 'In Progress', deadlineDate: '2026-07-15' },
-  { id: 'PRE-2026-004', title: 'UPLB Web Accessibility Monitoring Tool', stage: 'Draft Done', ipType: 'Copyright', status: 'Response Needed', deadlineDate: '2026-07-12' },
-  { id: 'P-001', title: 'Novel Biocontrol Agent from Indigenous Philippine Plants', stage: 'Substantive Examination', ipType: 'Patent', status: 'Active' },
-  { id: 'PRE-2026-008', title: 'Field Guide to Philippine Endemic Orchids', stage: 'Submitted', ipType: 'Copyright', status: 'In Progress', deadlineDate: '2026-07-25' },
-  { id: 'PRE-2026-011', title: 'Bamboo-Based Composite Materials for Construction', stage: 'Case Handler Assigned', ipType: 'Patent', status: 'New' },
-];
+const MY_CASES: MyCaseSummary[] = [];
 
 const FEED_COLORS: Record<string, string> = {
   warning: 'bg-amber-100 text-amber-700', action: 'bg-blue-100 text-blue-700',
@@ -60,7 +42,7 @@ const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
 export default function CHHomePage() {
-  const today = new Date('2026-07-12');
+  const today = new Date();
   const navigate = useNavigate();
   const handlerName = (() => { try { return localStorage.getItem('ch_name') || 'Case Handler'; } catch { return 'Case Handler'; } })();
   const firstName = handlerName.split(' ')[0];
@@ -68,6 +50,69 @@ export default function CHHomePage() {
   const [calMonth, setCalMonth] = useState(today.getMonth());
   const [calYear, setCalYear] = useState(today.getFullYear());
   const [calModalDate, setCalModalDate] = useState<string | null>(null);
+  const [myCases, setMyCases] = useState<MyCaseSummary[]>([]);
+  const [liveEvents, setLiveEvents] = useState<CalendarEvent[]>([]);
+  const [liveFeed, setLiveFeed] = useState<FeedItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function loadHandlerDashboardData() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          const { data: cases } = await supabase
+            .from('ip_cases')
+            .select('*')
+            .eq('assigned_handler_id', user.id)
+            .order('created_at', { ascending: false });
+
+          if (cases && cases.length > 0) {
+            const mappedCases: MyCaseSummary[] = cases.map(c => ({
+              id: c.ttbdo_app_no || c.id,
+              title: c.title,
+              stage: c.current_stage,
+              ipType: c.ip_type,
+              status: c.status || 'Active',
+              deadlineDate: c.due_date || undefined,
+            }));
+            setMyCases(mappedCases);
+
+            const events: CalendarEvent[] = [];
+            const feed: FeedItem[] = [];
+            cases.forEach(c => {
+              if (c.due_date) {
+                events.push({
+                  id: `ev-${c.id}`,
+                  date: c.due_date,
+                  title: `${c.ttbdo_app_no || c.title} Deadline`,
+                  type: 'deadline',
+                  caseId: c.ttbdo_app_no || c.id,
+                });
+              }
+              feed.push({
+                id: `feed-${c.id}`,
+                timestamp: c.created_at || new Date().toISOString(),
+                type: 'assignment',
+                message: `Assigned case ${c.ttbdo_app_no || c.id}: ${c.title}`,
+                caseId: c.ttbdo_app_no || c.id,
+              });
+            });
+            setLiveEvents(events);
+            setLiveFeed(feed);
+          } else {
+            setMyCases([]);
+            setLiveEvents([]);
+            setLiveFeed([]);
+          }
+        }
+      } catch (err) {
+        console.warn('Handler home live load error:', err);
+      } finally {
+        setLoading(false);
+      }
+    }
+    loadHandlerDashboardData();
+  }, []);
 
   const firstDay = new Date(calYear, calMonth, 1).getDay();
   const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
@@ -75,10 +120,10 @@ export default function CHHomePage() {
   const nextMonth = () => { if (calMonth === 11) { setCalMonth(0); setCalYear(y => y + 1); } else setCalMonth(m => m + 1); };
 
   const eventsByDate: Record<string, CalendarEvent[]> = {};
-  MY_EVENTS.forEach(e => { if (!eventsByDate[e.date]) eventsByDate[e.date] = []; eventsByDate[e.date].push(e); });
+  liveEvents.forEach(e => { if (!eventsByDate[e.date]) eventsByDate[e.date] = []; eventsByDate[e.date].push(e); });
 
   const todayStr = today.toISOString().split('T')[0];
-  const allDeadlines = MY_EVENTS.filter(e => e.type === 'deadline');
+  const allDeadlines = liveEvents.filter(e => e.type === 'deadline');
   const upcomingDeadlines = allDeadlines.filter(e => new Date(e.date) >= today).sort((a,b) => a.date.localeCompare(b.date));
   const overdueCount = allDeadlines.filter(e => new Date(e.date) < today).length;
 
@@ -101,7 +146,7 @@ export default function CHHomePage() {
         {/* Summary strip */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
           {[
-            { label: 'My Cases',           value: MY_CASES.length,      icon: FileText,      color: 'text-[#8d1436]',  bg: 'bg-[#fdf0f3]' },
+            { label: 'My Cases',           value: myCases.length,      icon: FileText,      color: 'text-[#8d1436]',  bg: 'bg-[#fdf0f3]' },
             { label: 'Overdue Cases',      value: overdueCount,          icon: AlertTriangle, color: 'text-red-700',    bg: 'bg-red-50' },
             { label: 'Upcoming Deadlines', value: upcomingDeadlines.length, icon: AlertTriangle, color: 'text-amber-700', bg: 'bg-amber-50' },
           ].map(stat => (
@@ -167,7 +212,7 @@ export default function CHHomePage() {
             <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
               <h2 className="text-base font-bold text-gray-900 mb-4">My Active Cases</h2>
               <div className="space-y-3">
-                {MY_CASES.map(case_ => (
+                {myCases.map(case_ => (
                   <div
                     key={case_.id}
                     className="flex items-center gap-3 p-3 rounded-lg border border-gray-100 hover:border-gray-200 hover:bg-gray-50 transition-colors cursor-pointer"
@@ -235,7 +280,7 @@ export default function CHHomePage() {
                 <h2 className="text-base font-bold text-gray-900">Recent Activity</h2>
               </div>
               <div className="space-y-3">
-                {MY_FEED.map(item => (
+                {liveFeed.map(item => (
                   <div
                     key={item.id}
                     className={`flex items-start gap-2.5 ${item.caseId ? 'cursor-pointer hover:bg-gray-50 -mx-2 px-2 py-1 rounded-lg transition-colors' : ''}`}

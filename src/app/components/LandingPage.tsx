@@ -1,3 +1,4 @@
+import { supabase } from '../lib/supabase';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router';
 import {
@@ -52,23 +53,6 @@ interface RepoIP {
   year: number; description: string; publiclyVisible: boolean; dept: string;
 }
 
-const REPO_IPS: RepoIP[] = [
-  { id: 'P-001', title: 'Novel Biocontrol Agent from Indigenous Philippine Plants', ipType: 'Patent', inventors: 'D. Santos, M. Reyes, R. Cruz', year: 2024, description: 'A novel biocontrol formulation derived from indigenous Philippine plant extracts effective against common rice fungal pathogens, reducing dependency on synthetic fungicides while promoting sustainable agriculture.', publiclyVisible: true, dept: 'Institute of Plant Breeding' },
-  { id: 'UM-002', title: 'Low-Cost Portable Water Quality Testing Kit', ipType: 'Utility Model', inventors: 'A. Mendoza, L. Garcia', year: 2025, description: 'A portable, low-cost kit for rapid field testing of water quality parameters including pH, turbidity, and coliform presence, designed for community-level use in rural areas.', publiclyVisible: true, dept: 'Institute of Environmental Science' },
-  { id: 'CR-003', title: 'Field Guide to Philippine Endemic Orchids (2nd Ed.)', ipType: 'Copyright', inventors: 'T. Perez-Navarro', year: 2024, description: '', publiclyVisible: false, dept: 'Institute of Biological Sciences' },
-  { id: 'TM-001', title: 'UPLB Freshbrew™ Cold Press Coffee Blend', ipType: 'Trademark', inventors: 'UPLB Technology Business Incubator', year: 2023, description: 'Registered trademark for a signature cold-press coffee blend developed under the UPLB Agri-Enterprise Program, derived from locally sourced Arabica cultivars from the UPLB Coffee Research Program.', publiclyVisible: true, dept: 'College of Agriculture and Food Technology' },
-  { id: 'P-005', title: 'Smart Irrigation Valve System Using IoT Sensors', ipType: 'Patent', inventors: 'R. Dela Cruz, E. Santos, J. Lim', year: 2025, description: 'An IoT-based smart irrigation valve system with soil moisture sensing and automated scheduling for water-efficient rice paddy management, validated across multiple field sites in Laguna and Nueva Ecija.', publiclyVisible: true, dept: 'Institute of Agricultural Engineering' },
-  { id: 'ID-001', title: 'Ergonomic Bamboo Seedling Tray Design', ipType: 'Industrial Design', inventors: 'K. Mercado, B. Salazar', year: 2023, description: 'An award-winning ergonomic bamboo seedling tray design for nursery use, featuring interlocking modular panels fabricated from locally sourced UPLB-grown bamboo species.', publiclyVisible: true, dept: 'College of Forestry and Natural Resources' },
-  { id: 'UM-007', title: 'Compact Biomass Gasifier for Rural Electrification', ipType: 'Utility Model', inventors: 'P. Ramos, C. Bautista', year: 2024, description: 'A compact, household-scale biomass gasifier unit designed for rice hull combustion, enabling off-grid electrification in rural barangays with minimal operational cost.', publiclyVisible: true, dept: 'Institute of Agricultural Engineering' },
-  { id: 'CR-010', title: 'Training Manual on Organic Vermicompost Production', ipType: 'Copyright', inventors: 'M. Santos, V. Aquino', year: 2023, description: 'A practical training manual covering vermiculture best practices, substrate management, and harvest protocols, developed for use in UPLB extension programs and community-based organic farming.', publiclyVisible: true, dept: 'College of Agriculture and Food Technology' },
-];
-
-const TTBDO_STATS = [
-  { value: 142, label: 'Cases Handled', sub: 'All IP types since inception', color: 'text-[#8d1436]', bg: 'bg-[#fdf0f3]' },
-  { value: 89, label: 'Filed with IPOPHL', sub: 'All IP types', color: 'text-blue-700', bg: 'bg-blue-50' },
-  { value: 61, label: 'Completed / Registered', sub: 'All IP types', color: 'text-yellow-700', bg: 'bg-yellow-50' },
-];
-
 const IP_TYPE_BADGE_REPO: Record<string, string> = {
   Patent: 'bg-blue-100 text-blue-800 border-blue-200',
   'Utility Model': 'bg-indigo-100 text-indigo-800 border-indigo-200',
@@ -81,7 +65,13 @@ export default function LandingPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const [page, setPage] = useState<PublicPage>('home');
+  const [page, setPage] = useState<PublicPage>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (window.location.pathname === '/login' || params.get('page') === 'login' || params.has('login')) return 'login';
+    } catch { }
+    return 'home';
+  });
   const [portalOpen, setPortalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [faqSearch, setFaqSearch] = useState('');
@@ -91,6 +81,49 @@ export default function LandingPage() {
   const [repoTypeFilter, setRepoTypeFilter] = useState('All');
   const [repoExpanded, setRepoExpanded] = useState<string | null>(null);
   const portalRef = useRef<HTMLDivElement>(null);
+  // Operational metrics and public repository items fetched from Supabase
+  const [liveStats, setLiveStats] = useState({ casesHandled: 0, filedIpophl: 0, completedRegistered: 0 });
+  const [repoCases, setRepoCases] = useState<RepoIP[]>([]);
+  const [repoLoading, setRepoLoading] = useState(true);
+
+  useEffect(() => {
+    async function fetchPublicMetricsAndCases() {
+      try {
+        const { data: metrics } = await supabase.rpc('get_public_operational_metrics');
+        if (metrics) {
+          setLiveStats({
+            casesHandled: Number(metrics.cases_handled) || 0,
+            filedIpophl: Number(metrics.filed_ipophl) || 0,
+            completedRegistered: Number(metrics.completed_registered) || 0,
+          });
+        }
+        const { data: cases } = await supabase
+          .from('ip_cases')
+          .select('*')
+          .in('current_stage', ['Complete', 'Completed']);
+        if (cases && cases.length > 0) {
+          const mapped: RepoIP[] = cases.map((c: any) => ({
+            id: c.ipophl_app_no || c.ttbdo_app_no || c.id.slice(0, 8),
+            title: c.title,
+            ipType: c.ip_type || 'Patent',
+            inventors: 'UPLB Researcher',
+            year: c.created_at ? new Date(c.created_at).getFullYear() : 2026,
+            description: c.title,
+            publiclyVisible: true,
+            dept: 'University of the Philippines Los Baños',
+          }));
+          setRepoCases(mapped);
+        } else {
+          setRepoCases([]);
+        }
+      } catch (err) {
+        console.warn('Public live data load notice:', err);
+      } finally {
+        setRepoLoading(false);
+      }
+    }
+    fetchPublicMetricsAndCases();
+  }, []);
 
   // Auth state
   const [role, setRole] = useState<Role>('applicant');
@@ -139,39 +172,169 @@ export default function LandingPage() {
     return 'applicant';
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
     if (!email || !password) { setLoginError('Please enter your email and password.'); return; }
-    if (!email.endsWith('@up.edu.ph')) { setLoginError('Please use your official @up.edu.ph account.'); return; }
-    const detectedRole = detectRoleFromEmail(email);
-    if (detectedRole === 'admin') navigate('/admin/home');
-    else if (detectedRole === 'handler') {
-      try { localStorage.setItem('ch_name', 'Ana Reyes'); localStorage.setItem('ch_position', 'Senior Case Handler'); } catch {}
-      navigate('/handler/home');
-    } else {
-      try { localStorage.setItem('app_name', email.split('@')[0]); } catch {}
-      navigate('/applicant/home');
+    if (!email.toLowerCase().endsWith('@up.edu.ph')) { setLoginError('Please use your official @up.edu.ph university account.'); return; }
+
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password: password,
+      });
+
+      if (error) {
+        setLoginError(error.message || 'Invalid email or password.');
+        return;
+      }
+
+      if (!data.user) {
+        setLoginError('Login failed. Please check your credentials.');
+        return;
+      }
+
+      const { data: profile } = await supabase.from('profiles').select('*').eq('id', data.user.id).maybeSingle();
+      const userRole = profile?.role || profile?.base_role || 'applicant';
+      const fullName = profile?.full_name || `${profile?.first_name || ''} ${profile?.last_name || ''}`.trim() || data.user.email?.split('@')[0] || 'User';
+
+      try {
+        await supabase.rpc('set_active_role', { new_role: userRole === 'handler' ? 'case_handler' : userRole });
+      } catch { }
+
+      if (userRole === 'admin') {
+        localStorage.setItem('ipasa_role_mode', 'admin');
+        localStorage.setItem('ipasa_user_type', 'admin');
+        localStorage.setItem('admin_name', fullName);
+        localStorage.setItem('admin_email', data.user.email || email.trim());
+        navigate('/admin/home');
+      } else if (userRole === 'handler' || userRole === 'case_handler') {
+        localStorage.setItem('ch_name', fullName);
+        localStorage.setItem('ch_position', profile?.position || 'Case Handler');
+        localStorage.setItem('ch_email', data.user.email || email.trim());
+        localStorage.setItem('ipasa_role_mode', 'handler');
+        navigate('/handler/home');
+      } else {
+        localStorage.setItem('app_name', fullName);
+        localStorage.setItem('app_email', data.user.email || email.trim());
+        localStorage.setItem('ipasa_role_mode', 'applicant');
+        navigate('/applicant/home');
+      }
+    } catch (err: any) {
+      setLoginError(err.message || 'Login failed.');
     }
   };
 
-  const handleCreateAccount = (e: React.FormEvent) => {
+  const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setCaError('');
-    if (!caEmail.endsWith('@up.edu.ph')) { setCaError('You must use your official @up.edu.ph account to register.'); return; }
+    if (!caEmail.toLowerCase().endsWith('@up.edu.ph')) {
+      setCaError('Registration is restricted strictly to official university @up.edu.ph accounts.');
+      return;
+    }
+
     if (role === 'applicant') {
-      if (!caFirstName || !caLastName || !caEmail || !caPassword || !caConfirm) { setCaError('All required fields must be filled in.'); return; }
-      if (caAffiliation === 'Other' && !caAffiliationOther.trim()) { setCaError('Please specify your affiliation.'); return; }
-      if (caPassword.length < 8) { setCaError('Password must be at least 8 characters.'); return; }
-      if (caPassword !== caConfirm) { setCaError('Passwords do not match.'); return; }
-      try { localStorage.setItem('app_name', `${caFirstName} ${caLastName}`); } catch {}
-      navigate('/applicant/home');
+      if (!caFirstName || !caLastName || !caEmail || !caPassword || !caConfirm) {
+        setCaError('All required fields must be filled in.');
+        return;
+      }
+      if (caAffiliation === 'Other' && !caAffiliationOther.trim()) {
+        setCaError('Please specify your affiliation.');
+        return;
+      }
+      if (caPassword.length < 6) {
+        setCaError('Password must be at least 6 characters.');
+        return;
+      }
+      if (caPassword !== caConfirm) {
+        setCaError('Passwords do not match.');
+        return;
+      }
+
+      const fullName = `${caFirstName.trim()} ${caLastName.trim()}`;
+      try {
+        const { data, error } = await supabase.auth.signUp({
+          email: caEmail.trim(),
+          password: caPassword,
+          options: {
+            data: {
+              first_name: caFirstName.trim(),
+              last_name: caLastName.trim(),
+              full_name: fullName,
+              affiliation: caAffiliation === 'Other' ? caAffiliationOther.trim() : caAffiliation,
+              role: 'applicant',
+              base_role: 'applicant',
+            }
+          }
+        });
+
+        if (error) {
+          setCaError(error.message);
+          return;
+        }
+
+        // Auto sign-in if not already authenticated
+        if (!data.session) {
+          await supabase.auth.signInWithPassword({
+            email: caEmail.trim(),
+            password: caPassword,
+          });
+        }
+
+        try {
+          localStorage.setItem('app_name', fullName);
+          localStorage.setItem('app_email', caEmail.trim());
+          localStorage.setItem('ipasa_role_mode', 'applicant');
+        } catch {}
+
+        navigate('/applicant/home');
+      } catch (err: any) {
+        setCaError(err.message || 'Registration failed.');
+      }
     } else if (role === 'handler') {
-      if (!caFirstName || !caLastName || !caEmail || !caPassword || !caConfirm || !caPosition) { setCaError('All required fields must be filled in.'); return; }
-      if (caPosition === 'Other' && !caPositionOther.trim()) { setCaError('Please specify your position.'); return; }
-      if (caPassword.length < 8) { setCaError('Password must be at least 8 characters.'); return; }
-      if (caPassword !== caConfirm) { setCaError('Passwords do not match.'); return; }
-      setPage('pending-activation');
+      if (!caFirstName || !caLastName || !caEmail || !caPassword || !caConfirm || !caPosition) {
+        setCaError('All required fields must be filled in.');
+        return;
+      }
+      if (caPosition === 'Other' && !caPositionOther.trim()) {
+        setCaError('Please specify your position.');
+        return;
+      }
+      if (caPassword.length < 6) {
+        setCaError('Password must be at least 6 characters.');
+        return;
+      }
+      if (caPassword !== caConfirm) {
+        setCaError('Passwords do not match.');
+        return;
+      }
+
+      const fullName = `${caFirstName.trim()} ${caLastName.trim()}`;
+      try {
+        const { error } = await supabase.auth.signUp({
+          email: caEmail.trim(),
+          password: caPassword,
+          options: {
+            data: {
+              first_name: caFirstName.trim(),
+              last_name: caLastName.trim(),
+              full_name: fullName,
+              position: caPosition === 'Other' ? caPositionOther.trim() : caPosition,
+              role: 'handler',
+              base_role: 'case_handler',
+            }
+          }
+        });
+
+        if (error) {
+          setCaError(error.message);
+          return;
+        }
+
+        setPage('pending-activation');
+      } catch (err: any) {
+        setCaError(err.message || 'Registration failed.');
+      }
     }
   };
 
@@ -328,9 +491,9 @@ export default function LandingPage() {
 
           <div className="relative max-w-[1100px] mx-auto px-4 grid grid-cols-3 divide-x divide-gray-200">
             {[
-              { ...TTBDO_STATS[0], icon: <FileText className="w-4 h-4" />, iconBg: 'bg-[#fdf0f3] text-[#8d1436]' },
-              { ...TTBDO_STATS[1], icon: <Globe className="w-4 h-4" />,    iconBg: 'bg-blue-50 text-blue-600' },
-              { ...TTBDO_STATS[2], icon: <Award className="w-4 h-4" />,    iconBg: 'bg-yellow-50 text-yellow-600' },
+              { value: liveStats.casesHandled, label: 'Cases Handled', sub: 'All IP types since inception', color: 'text-[#8d1436]', bg: 'bg-[#fdf0f3]', icon: <FileText className="w-4 h-4" />, iconBg: 'bg-[#fdf0f3] text-[#8d1436]' },
+              { value: liveStats.filedIpophl, label: 'Filed with IPOPHL', sub: 'All IP types', color: 'text-blue-700', bg: 'bg-blue-50', icon: <Globe className="w-4 h-4" />, iconBg: 'bg-blue-50 text-blue-600' },
+              { value: liveStats.completedRegistered, label: 'Completed / Registered', sub: 'All IP types', color: 'text-yellow-700', bg: 'bg-yellow-50', icon: <Award className="w-4 h-4" />, iconBg: 'bg-yellow-50 text-yellow-600' },
             ].map(stat => (
               <div key={stat.label} className="flex items-center gap-4 px-8 py-6">
                 <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${stat.iconBg}`}>
@@ -420,7 +583,7 @@ export default function LandingPage() {
   );
 
   // ── IP REPOSITORY ──
-  const filteredRepo = REPO_IPS.filter(ip => {
+  const filteredRepo = repoCases.filter(ip => {
     if (repoTypeFilter !== 'All' && ip.ipType !== repoTypeFilter) return false;
     if (repoSearch) {
       const q = repoSearch.toLowerCase();
@@ -687,27 +850,36 @@ export default function LandingPage() {
           <h2 className="text-xl font-black text-gray-900 mb-1">Welcome Back</h2>
           <p className="text-gray-500 text-xs mb-5">Sign in using your UP Mail account. Your role is recognized automatically.</p>
 
-          {/* Test credentials hint */}
-          <div className="mb-5 bg-blue-50 border border-blue-200 rounded-xl px-4 py-3">
-            <p className="text-[10px] font-bold text-blue-700 uppercase tracking-wider mb-1.5">Prototype Test Credentials</p>
-            <div className="space-y-0.5">
+          {/* Verified Prototype Credentials */}
+          <div className="mb-5 bg-[#fdf0f3] border border-[#8d1436]/20 rounded-xl p-3">
+            <p className="text-[10px] font-bold text-[#8d1436] uppercase tracking-wider mb-2">Verified Real Accounts (Click to Auto-fill)</p>
+            <div className="space-y-1">
               {[
-                { label: 'Applicant', email: 'applicant@up.edu.ph' },
-                { label: 'Case Handler', email: 'casehandler@up.edu.ph' },
-                { label: 'Admin', email: 'admin@up.edu.ph' },
+                { label: 'Student Applicant', email: 'student.applicant@up.edu.ph', pw: 'IpasaStudent2026!', info: 'Juan Pedro dela Cruz (CAFS)' },
+                { label: 'Faculty Applicant', email: 'faculty.applicant@up.edu.ph', pw: 'IpasaFaculty2026!', info: 'Dr. Maria Clara Santos (CEAT)' },
+                { label: 'Senior Case Handler', email: 'handler.lim@up.edu.ph', pw: 'IpasaHandler2026!', info: 'Atty. Rosa Lim' },
+                { label: 'Acting OIC Handler', email: 'handler.oic@up.edu.ph', pw: 'IpasaHandler2026!', info: 'Atty. Samuel Mendoza' },
+                { label: 'Director / Admin', email: 'admin.director@up.edu.ph', pw: 'IpasaAdmin2026!', info: 'Engr. Eduardo Gomez' },
               ].map(c => (
                 <button
                   key={c.email}
                   type="button"
-                  onClick={() => setEmail(c.email)}
-                  className="w-full flex items-center justify-between text-left hover:bg-blue-100 rounded-lg px-2 py-1 transition-colors group"
+                  onClick={() => {
+                    setEmail(c.email);
+                    setPassword(c.pw);
+                    setLoginError('');
+                  }}
+                  className="w-full flex items-center justify-between text-left hover:bg-white rounded-lg px-2.5 py-1.5 transition-all border border-transparent hover:border-[#8d1436]/20 group"
                 >
-                  <span className="text-[11px] text-blue-600 font-medium">{c.label}</span>
-                  <span className="text-[10px] text-blue-500 font-mono group-hover:text-blue-700">{c.email}</span>
+                  <div>
+                    <span className="text-[11px] text-[#8d1436] font-bold block">{c.label}</span>
+                    <span className="text-[10px] text-gray-500 font-mono">{c.email}</span>
+                  </div>
+                  <span className="text-[10px] text-gray-500 group-hover:text-gray-900">{c.info}</span>
                 </button>
               ))}
             </div>
-            <p className="text-[10px] text-blue-500 mt-1.5">Click to auto-fill · use any password</p>
+            <p className="text-[10px] text-[#8d1436]/80 mt-2 font-medium">Click any account to auto-fill email & password, then click Sign In.</p>
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">

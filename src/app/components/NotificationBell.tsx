@@ -11,25 +11,11 @@ export interface Notification {
   resolved?: boolean;
 }
 
-const ADMIN_NOTIFS: Notification[] = [
-  { id: 'n1', type: 'remark',     title: 'Unresolved handler remark',   body: 'PRE-2026-001: Ana Reyes left a remark needing attention.',            link: '/admin/pre-protection', read: false, time: '2m ago',  caseId: 'PRE-2026-001', resolved: false },
-  { id: 'n2', type: 'activation', title: 'Account pending activation',   body: 'Sophia Dela Paz registered and is awaiting admin approval.',          link: '/admin/case-handlers',  read: false, time: '15m ago', resolved: false },
-  { id: 'n3', type: 'extension',  title: 'Deadline extension requested', body: 'PRE-2026-001: Case handler requests extension due to database issues.', link: '/admin/pre-protection', read: false, time: '1h ago',  caseId: 'PRE-2026-001', resolved: false },
-  { id: 'n4', type: 'activation', title: 'Account approved',             body: 'Miguel Torres has been approved and can now log in.',                  link: '/admin/case-handlers',  read: true,  time: '2h ago',  resolved: true },
-  { id: 'n5', type: 'remark',     title: 'Remark resolved',              body: 'PRE-2026-003: The remark thread has been resolved.',                   link: '/admin/pre-protection', read: true,  time: '1d ago',  caseId: 'PRE-2026-003', resolved: true },
-];
+const ADMIN_NOTIFS: Notification[] = [];
 
-const CH_NOTIFS: Notification[] = [
-  { id: 'cn1', type: 'transfer',           title: 'Case transferred to you',       body: 'PRE-2026-004 has been reassigned to your portfolio.',               link: '/handler/pre-protection', read: false, time: '30m ago', caseId: 'PRE-2026-004' },
-  { id: 'cn2', type: 'extension_approved', title: 'Extension request approved',    body: 'Deadline extension for PRE-2026-001 has been approved by admin.',   link: '/handler/pre-protection', read: false, time: '2h ago',  caseId: 'PRE-2026-001' },
-  { id: 'cn3', type: 'remark',             title: 'New admin remark on your case', body: 'Admin added a remark to PRE-2026-008. Action may be required.',      link: '/handler/pre-protection', read: false, time: '1d ago',  caseId: 'PRE-2026-008' },
-];
+const CH_NOTIFS: Notification[] = [];
 
-const APPLICANT_NOTIFS: Notification[] = [
-  { id: 'ap1', type: 'remark',             title: 'Response request from handler', body: 'Your case handler has sent a response request on PRE-2026-012 requiring your attention.', link: '/applicant/applications', read: false, time: '1h ago',  caseId: 'PRE-2026-012' },
-  { id: 'ap2', type: 'activation',         title: 'Case handler assigned',         body: 'A case handler has been assigned to your disclosure "Field Guide to Philippine Endemic Orchids".', link: '/applicant/applications', read: false, time: '3h ago', caseId: 'PRE-2026-008' },
-  { id: 'ap3', type: 'extension_approved', title: 'Stage update on your case',     body: 'APP-2024-802 has advanced to the Prosecution stage.',                             link: '/applicant/applications', read: true,  time: '2d ago',  caseId: 'APP-2024-802' },
-];
+const APPLICANT_NOTIFS: Notification[] = [];
 
 const ICON_MAP: Record<NotifType, React.ReactNode> = {
   remark:             <MessageSquare className="w-4 h-4 text-amber-600" />,

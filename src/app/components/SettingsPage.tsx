@@ -1,8 +1,9 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useSearchParams, useLocation } from 'react-router';
-import { Camera, Lock, LogOut, User, Save, Eye, EyeOff, CheckCircle, AlertCircle } from 'lucide-react';
-import AdminNav from './AdminNav';
-import CaseHandlerNav from './CaseHandlerNav';
+import { Camera, Lock, LogOut, User, Save, Eye, EyeOff, CheckCircle, AlertCircle, Building, Briefcase } from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import AdminNav from './admin/AdminNav';
+import CaseHandlerNav from './ch/CaseHandlerNav';
 import ApplicantNav from './applicant/ApplicantNav';
 
 type Tab = 'profile' | 'password';
@@ -16,22 +17,24 @@ export default function SettingsPage() {
   const isApplicant = location.pathname.startsWith('/applicant');
   const Nav = isApplicant ? ApplicantNav : isHandler ? CaseHandlerNav : AdminNav;
 
-  const defaultName  = isApplicant
-    ? (() => { try { return localStorage.getItem('app_name') || 'Applicant'; } catch { return 'Applicant'; } })()
-    : isHandler
-    ? (() => { try { return localStorage.getItem('ch_name') || 'Case Handler'; } catch { return 'Case Handler'; } })()
-    : 'Admin User';
-  const defaultEmail = isApplicant
-    ? (() => { try { return localStorage.getItem('app_email') || 'applicant@up.edu.ph'; } catch { return 'applicant@up.edu.ph'; } })()
-    : isHandler
-    ? (() => { try { return localStorage.getItem('ch_email') || 'handler@uplb.edu.ph'; } catch { return 'handler@uplb.edu.ph'; } })()
-    : 'admin@uplb.edu.ph';
-  const avatarColor  = isApplicant ? '#ffb81c' : isHandler ? '#00563f' : '#8d1436';
-
   const [tab, setTab] = useState<Tab>(() => searchParams.get('tab') === 'password' ? 'password' : 'profile');
-  const [name, setName] = useState(defaultName);
+  const [name, setName] = useState(() => {
+    try {
+      return isApplicant ? (localStorage.getItem('app_name') || '') : isHandler ? (localStorage.getItem('ch_name') || '') : (localStorage.getItem('admin_name') || '');
+    } catch { return ''; }
+  });
+  const [email, setEmail] = useState(() => {
+    try {
+      return isApplicant ? (localStorage.getItem('app_email') || '') : isHandler ? (localStorage.getItem('ch_email') || '') : (localStorage.getItem('admin_email') || '');
+    } catch { return ''; }
+  });
+  const [position, setPosition] = useState('');
+  const [department, setDepartment] = useState('');
+  const [college, setCollege] = useState('');
+  const [role, setRole] = useState('');
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [nameSaved, setNameSaved] = useState(false);
+  const [loadingUser, setLoadingUser] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Password tab
@@ -43,7 +46,36 @@ export default function SettingsPage() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [pwSaved, setPwSaved] = useState(false);
   const [pwError, setPwError] = useState('');
-  const [logoutConfirm, setLogoutConfirm] = useState(false);
+  const [pwLoading, setPwLoading] = useState(false);
+
+  // Fetch real user from Supabase
+  useEffect(() => {
+    async function loadUserProfile() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          setEmail(user.email || '');
+          const { data: profile } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
+          if (profile) {
+            setName(profile.full_name || `${profile.first_name || ''} ${profile.last_name || ''}`.trim() || user.email?.split('@')[0] || '');
+            setPosition(profile.position || '');
+            setDepartment(profile.department || '');
+            setCollege(profile.college || profile.affiliation || '');
+            setRole(profile.role || profile.base_role || '');
+          } else {
+            setName(user.email?.split('@')[0] || 'User');
+          }
+        }
+      } catch (err) {
+        console.warn('Load user profile notice:', err);
+      } finally {
+        setLoadingUser(false);
+      }
+    }
+    loadUserProfile();
+  }, []);
+
+  const avatarColor = isApplicant ? '#ffb81c' : isHandler ? '#00563f' : '#8d1436';
 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -53,156 +85,212 @@ export default function SettingsPage() {
     reader.readAsDataURL(file);
   };
 
-  const handleSaveName = () => {
-    if (isHandler) { try { localStorage.setItem('ch_name', name); } catch {} }
-    setNameSaved(true);
-    setTimeout(() => setNameSaved(false), 2500);
-  };
+    const handleSaveProfile = async () => {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          await supabase.from('profiles').update({
+            full_name: name.trim(),
+            position: position.trim(),
+            department: department.trim(),
+            college: college.trim(),
+          }).eq('id', user.id);
 
-  const handleSavePassword = useCallback(() => {
-    setPwError('');
-    if (!currentPw) { setPwError('Current password is required.'); return; }
-    if (newPw.length < 8) { setPwError('New password must be at least 8 characters.'); return; }
-    if (newPw !== confirmPw) { setPwError('New passwords do not match.'); return; }
-    setPwSaved(true);
-    setCurrentPw(''); setNewPw(''); setConfirmPw('');
-    setTimeout(() => setPwSaved(false), 2500);
-  }, [currentPw, newPw, confirmPw]);
+          if (isHandler) {
+            try { localStorage.setItem('ch_name', name); } catch { }
+          } else if (isApplicant) {
+            try { localStorage.setItem('app_name', name); } catch { }
+          } else {
+            try { localStorage.setItem('admin_name', name); } catch { }
+          }
+        }
+        setNameSaved(true);
+        setTimeout(() => setNameSaved(false), 2500);
+      } catch (err) {
+        console.warn('Save profile error:', err);
+      }
+    };
 
-  const handleLogout = () => navigate('/login');
+      const handleSavePassword = useCallback(async () => {
+        setPwError('');
+        if (!currentPw) { setPwError('Current password is required.'); return; }
+        if (newPw.length < 8) { setPwError('New password must be at least 8 characters.'); return; }
+        if (newPw !== confirmPw) { setPwError('New passwords do not match.'); return; }
 
-  const pwStrength = (() => {
-    if (newPw.length === 0) return null;
-    let score = 0;
-    if (newPw.length >= 8) score++;
-    if (/[A-Z]/.test(newPw)) score++;
-    if (/[0-9]/.test(newPw)) score++;
-    if (/[^A-Za-z0-9]/.test(newPw)) score++;
-    if (score <= 1) return { label: 'Weak', color: 'bg-red-400', width: 'w-1/4' };
-    if (score === 2) return { label: 'Fair', color: 'bg-yellow-400', width: 'w-2/4' };
-    if (score === 3) return { label: 'Good', color: 'bg-blue-400', width: 'w-3/4' };
-    return { label: 'Strong', color: 'bg-green-500', width: 'w-full' };
-  })();
+        setPwLoading(true);
+        try {
+          const { error } = await supabase.auth.updateUser({ password: newPw });
+          if (error) {
+            setPwError(error.message);
+          } else {
+            setPwSaved(true);
+            setCurrentPw(''); setNewPw(''); setConfirmPw('');
+            setTimeout(() => setPwSaved(false), 2500);
+          }
+        } catch (err: any) {
+          setPwError(err.message || 'Could not update password.');
+        } finally {
+          setPwLoading(false);
+        }
+      }, [currentPw, newPw, confirmPw]);
 
-  return (
-    <div className="min-h-screen bg-gray-50 flex pt-14">
-      <Nav />
-      <div className="flex-1 flex flex-col items-center py-10 px-4">
-        <div className="w-full max-w-xl">
-          <h1 className="text-2xl font-bold text-gray-900 mb-1">Account Settings</h1>
-          <p className="text-gray-500 text-sm mb-7">Manage your account details and security</p>
+      const handleLogout = async () => {
+        try {
+          await supabase.auth.signOut();
+          localStorage.clear();
+        } catch { }
+        navigate('/login');
+      };
 
-          {/* Tab bar */}
-          <div className="flex border-b border-gray-200 mb-8 gap-6">
-            {([
-              { key: 'profile', icon: User, label: 'Profile' },
-              { key: 'password', icon: Lock, label: 'Password' },
-            ] as const).map(({ key, icon: Icon, label }) => (
-              <button key={key} onClick={() => setTab(key)} className={`flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${tab === key ? 'border-[#8d1436] text-[#8d1436]' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
-                <Icon className="w-4 h-4" /> {label}
-              </button>
-            ))}
-          </div>
+      return (
+        <div className="min-h-screen bg-gray-50 flex pt-14">
+          <Nav />
+          <div className="flex-1 flex flex-col items-center py-10 px-4">
+            <div className="w-full max-w-xl">
+              <h1 className="text-2xl font-bold text-gray-900 mb-1">Account Settings</h1>
+              <p className="text-gray-500 text-sm mb-7">Manage your official university account details and credentials</p>
 
-          {/* Profile tab */}
-          {tab === 'profile' && (
-            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8">
-              <div className="flex flex-col items-center mb-8">
-                <div className="relative mb-3">
-                  <div className="w-24 h-24 rounded-full overflow-hidden flex items-center justify-center text-white text-3xl font-bold shadow-md" style={{ backgroundColor: avatarColor }}>
-                    {photoUrl ? <img src={photoUrl} alt="Profile" className="w-full h-full object-cover" /> : name.charAt(0).toUpperCase()}
-                  </div>
-                  <button onClick={() => fileInputRef.current?.click()} className="absolute bottom-0 right-0 w-8 h-8 bg-white border-2 rounded-full flex items-center justify-center shadow-sm hover:text-white transition-colors" style={{ borderColor: avatarColor, color: avatarColor }}>
-                    <Camera className="w-4 h-4" />
+              {/* Tab bar */}
+              <div className="flex border-b border-gray-200 mb-8 gap-6">
+                {([
+                  { key: 'profile', icon: User, label: 'Profile' },
+                  { key: 'password', icon: Lock, label: 'Security & Password' },
+                ] as const).map(({ key, icon: Icon, label }) => (
+                  <button key={key} onClick={() => setTab(key)} className={`flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${tab === key ? 'border-[#8d1436] text-[#8d1436]' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+                    <Icon className="w-4 h-4" /> {label}
                   </button>
-                  <input ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoChange} className="hidden" />
-                </div>
-                <p className="text-xs text-gray-500">Click the camera icon to upload a new photo</p>
+                ))}
               </div>
 
-              <div className="mb-4">
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">Full Name</label>
-                <input type="text" value={name} onChange={e => setName(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] text-sm" />
-              </div>
+              {/* Profile tab */}
+              {tab === 'profile' && (
+                <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8">
+                  <div className="flex flex-col items-center mb-8">
+                    <div className="relative mb-3">
+                      <div className="w-24 h-24 rounded-full overflow-hidden flex items-center justify-center text-white text-3xl font-bold shadow-md" style={{ backgroundColor: avatarColor }}>
+                        {photoUrl ? <img src={photoUrl} alt="Profile" className="w-full h-full object-cover" /> : (name ? name.charAt(0).toUpperCase() : 'U')}
+                      </div>
+                      <button onClick={() => fileInputRef.current?.click()} className="absolute bottom-0 right-0 w-8 h-8 bg-white border-2 rounded-full flex items-center justify-center shadow-sm hover:text-white transition-colors" style={{ borderColor: avatarColor, color: avatarColor }}>
+                        <Camera className="w-4 h-4" />
+                      </button>
+                      <input ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoChange} className="hidden" />
+                    </div>
+                    <p className="text-xs text-gray-500">Official profile picture</p>
+                  </div>
 
-              <div className="mb-6">
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">Email Address</label>
-                <input type="email" value={defaultEmail} readOnly className="w-full px-4 py-2.5 border border-gray-200 rounded-lg bg-gray-50 text-gray-500 text-sm cursor-not-allowed" />
-                <p className="text-xs text-gray-400 mt-1">Email address cannot be changed</p>
-              </div>
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">Full Name</label>
+                      <input type="text" value={name} onChange={e => setName(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] text-sm" placeholder="Your Full Name" />
+                    </div>
 
-              <div className="flex items-center gap-3">
-                <button onClick={handleSaveName} className="flex items-center gap-2 px-5 py-2.5 bg-[#8d1436] text-white text-sm font-semibold rounded-lg hover:bg-[#7a1130] transition-colors shadow-sm">
-                  <Save className="w-4 h-4" /> Save Changes
-                </button>
-                {nameSaved && <div className="flex items-center gap-1.5 text-green-600 text-sm font-medium"><CheckCircle className="w-4 h-4" /> Profile updated</div>}
-              </div>
-            </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">Official UP Email Address</label>
+                      <input type="email" value={email} readOnly className="w-full px-4 py-2.5 border border-gray-200 rounded-lg bg-gray-50 text-gray-600 text-sm cursor-not-allowed font-mono" />
+                      <p className="text-[10px] text-gray-400 mt-1">Official @up.edu.ph account verified via Supabase Auth</p>
+                    </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">Position / Classification</label>
+                          <input type="text" value={position} onChange={e => setPosition(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] text-sm" placeholder="e.g. Student, Professor, Case Handler" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">Assigned Role</label>
+                          <input type="text" value={role ? role.toUpperCase() : 'APPLICANT'} readOnly className="w-full px-4 py-2.5 border border-gray-200 rounded-lg bg-gray-50 text-gray-600 text-sm font-semibold cursor-not-allowed uppercase" />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">College / Unit</label>
+                          <input type="text" value={college} onChange={e => setCollege(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] text-sm" placeholder="e.g. CAFS, CEAT, CAS" />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-700 mb-1">Department / Institute</label>
+                          <input type="text" value={department} onChange={e => setDepartment(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] text-sm" placeholder="e.g. Institute of Crop Science" />
+                        </div>
+                      </div>
+
+                      <div className="pt-4 flex items-center justify-between border-t border-gray-100 mt-6">
+                        <button onClick={handleSaveProfile} className="flex items-center gap-2 px-6 py-2.5 bg-[#8d1436] hover:bg-[#7a1130] text-white font-semibold rounded-xl text-sm transition-colors shadow-sm">
+                          <Save className="w-4 h-4" /> Save Profile Changes
+                        </button>
+                        {nameSaved && (
+                          <span className="flex items-center gap-1.5 text-xs text-green-700 font-semibold bg-green-50 border border-green-200 px-3 py-1.5 rounded-lg">
+                            <CheckCircle className="w-4 h-4 text-green-600" /> Changes saved to Supabase!
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
           )}
 
-          {/* Password tab */}
-          {tab === 'password' && (
-            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8">
-              {[
-                { label: 'Current Password', value: currentPw, set: setCurrentPw, show: showCurrent, toggle: () => setShowCurrent(v => !v) },
-                { label: 'New Password', value: newPw, set: setNewPw, show: showNew, toggle: () => setShowNew(v => !v) },
-                { label: 'Confirm New Password', value: confirmPw, set: setConfirmPw, show: showConfirm, toggle: () => setShowConfirm(v => !v) },
-              ].map(({ label, value, set, show, toggle }) => (
-                <div key={label} className="mb-4">
-                  <label className="block text-sm font-medium text-gray-700 mb-1.5">{label}</label>
-                  <div className="relative">
-                    <input type={show ? 'text' : 'password'} value={value} onChange={e => set(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] text-sm pr-10" />
-                    <button type="button" onClick={toggle} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
-                      {show ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                  {/* Password tab */}
+                  {tab === 'password' && (
+                    <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8">
+                          <h2 className="text-base font-bold text-gray-900 mb-1">Change Account Password</h2>
+                          <p className="text-xs text-gray-500 mb-6">Choose a secure password of at least 8 characters</p>
 
-              {pwStrength && (
-                <div className="mb-4">
-                  <div className="h-1.5 bg-gray-100 rounded-full overflow-hidden">
-                    <div className={`h-full rounded-full transition-all ${pwStrength.color} ${pwStrength.width}`} />
-                  </div>
-                  <p className="text-xs text-gray-500 mt-1">Strength: <span className="font-medium">{pwStrength.label}</span></p>
-                </div>
-              )}
+                          {pwError && (
+                            <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-2.5 text-xs mb-4">
+                              <AlertCircle className="w-4 h-4 flex-shrink-0" /> {pwError}
+                            </div>
+                          )}
 
-              {pwError && (
-                <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-2.5 mb-4 text-sm">
-                  <AlertCircle className="w-4 h-4 flex-shrink-0" /> {pwError}
-                </div>
-              )}
+                          <div className="space-y-4">
+                            <div>
+                              <label className="block text-xs font-semibold text-gray-700 mb-1">Current Password</label>
+                              <div className="relative">
+                                  <input type={showCurrent ? 'text' : 'password'} value={currentPw} onChange={e => setCurrentPw(e.target.value)} placeholder="Enter current password" className="w-full px-4 py-2.5 pr-10 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436]" />
+                                  <button type="button" onClick={() => setShowCurrent(v => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
+                                    {showCurrent ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                  </button>
+                              </div>
+                            </div>
 
-              <div className="flex items-center gap-3 mt-6">
-                <button onClick={handleSavePassword} className="flex items-center gap-2 px-5 py-2.5 bg-[#8d1436] text-white text-sm font-semibold rounded-lg hover:bg-[#7a1130] transition-colors shadow-sm">
-                  <Lock className="w-4 h-4" /> Update Password
-                </button>
-                {pwSaved && <div className="flex items-center gap-1.5 text-green-600 text-sm font-medium"><CheckCircle className="w-4 h-4" /> Password updated</div>}
-              </div>
-            </div>
-          )}
+                                  <div>
+                                    <label className="block text-xs font-semibold text-gray-700 mb-1">New Password</label>
+                                    <div className="relative">
+                                      <input type={showNew ? 'text' : 'password'} value={newPw} onChange={e => setNewPw(e.target.value)} placeholder="Minimum 8 characters" className="w-full px-4 py-2.5 pr-10 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436]" />
+                                      <button type="button" onClick={() => setShowNew(v => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
+                                        {showNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                      </button>
+                                    </div>
+                                  </div>
 
-          {/* Logout section */}
-          <div className="mt-8 bg-white rounded-2xl border border-gray-200 shadow-sm p-6 flex items-center justify-between">
-            <div>
-              <p className="text-sm font-semibold text-gray-800">Sign Out</p>
-              <p className="text-xs text-gray-500 mt-0.5">End your current session and return to the login page</p>
-            </div>
-            {!logoutConfirm ? (
-              <button onClick={() => setLogoutConfirm(true)} className="flex items-center gap-2 px-4 py-2 border border-gray-300 text-gray-700 text-sm font-medium rounded-lg hover:bg-gray-50 transition-colors">
-                <LogOut className="w-4 h-4" /> Log Out
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <p className="text-sm text-gray-600 mr-1">Are you sure?</p>
-                <button onClick={handleLogout} className="px-4 py-2 bg-[#8d1436] text-white text-sm font-semibold rounded-lg hover:bg-[#7a1130] transition-colors">Yes, Log Out</button>
-                <button onClick={() => setLogoutConfirm(false)} className="px-4 py-2 border border-gray-300 text-gray-700 text-sm rounded-lg hover:bg-gray-50 transition-colors">Cancel</button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
+                                      <div>
+                                        <label className="block text-xs font-semibold text-gray-700 mb-1">Confirm New Password</label>
+                                        <div className="relative">
+                                          <input type={showConfirm ? 'text' : 'password'} value={confirmPw} onChange={e => setConfirmPw(e.target.value)} placeholder="Repeat new password" className="w-full px-4 py-2.5 pr-10 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436]" />
+                                          <button type="button" onClick={() => setShowConfirm(v => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
+                                            {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                        <div className="pt-4 flex items-center justify-between border-t border-gray-100 mt-6">
+                                          <button onClick={handleSavePassword} disabled={pwLoading} className="flex items-center gap-2 px-6 py-2.5 bg-[#8d1436] hover:bg-[#7a1130] text-white font-semibold rounded-xl text-sm transition-colors shadow-sm disabled:opacity-50">
+                                            <Save className="w-4 h-4" /> {pwLoading ? 'Updating...' : 'Update Password'}
+                                          </button>
+                                          {pwSaved && (
+                                            <span className="flex items-center gap-1.5 text-xs text-green-700 font-semibold bg-green-50 border border-green-200 px-3 py-1.5 rounded-lg">
+                                              <CheckCircle className="w-4 h-4 text-green-600" /> Password updated!
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* Logout section */}
+                                    <div className="mt-8 pt-6 border-t border-gray-200 flex justify-end">
+                                      <button onClick={handleLogout} className="flex items-center gap-2 text-xs font-semibold text-red-600 hover:text-red-700 hover:bg-red-50 px-4 py-2 rounded-lg transition-colors">
+                                        <LogOut className="w-4 h-4" /> Sign out of account
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
 }

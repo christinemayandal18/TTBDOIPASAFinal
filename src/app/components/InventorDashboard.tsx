@@ -1,12 +1,12 @@
-import { Plus } from 'lucide-react';
+import { Plus, FileText } from 'lucide-react';
 import { Link } from 'react-router';
 import UserNav from './UserNav';
 import { useDatabase } from '../context/DatabaseContext';
 
 export default function InventorDashboard() {
-  // We'll show applications where inventorName contains "Juan" just for the mock
+  // Real applicant disclosures synced from DatabaseContext
   const { applications } = useDatabase();
-  const myApplications = applications.filter(app => app.inventorName.includes('Juan'));
+  const myApplications = applications;
 
   return (
     <div className="min-h-screen bg-gray-50 flex pt-14">

@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { supabase } from '../../lib/supabase';
 import { Search, Filter, ExternalLink, MessageSquare, FolderOpen } from 'lucide-react';
-import CaseHandlerNav from '../CaseHandlerNav';
+import CaseHandlerNav from './CaseHandlerNav';
 import { UnifiedRemarksModal, UnifiedRemark, UnifiedRemarkReply } from '../modals/UnifiedRemarksModal';
 
 type IPType = 'Patent' | 'Utility Model' | 'Industrial Design' | 'Trademark' | 'Copyright';
@@ -17,19 +18,48 @@ const TYPE_COLORS: Record<string, string> = {
   'Industrial Design': 'bg-indigo-100 text-indigo-800', Trademark: 'bg-green-100 text-green-800', Copyright: 'bg-yellow-100 text-yellow-800',
 };
 
-const mockMyCases: AllCase[] = [
-  { id: 'P-001', applicationNo: '1-2024-500112', title: 'Novel Biocontrol Agent from Indigenous Philippine Plants', ipType: 'Patent', inventorName: 'Dr. Maria Santos', college: 'College of Agriculture and Food Science', department: 'Institute of Crop Science', dateDisclosed: '2024-10-01', status: 'Ongoing', currentStage: 'Substantive Examination', folderLink: 'https://drive.google.com/drive/folders/example-biocontrol' },
-  { id: 'UM-001', applicationNo: '2-2025-001234', title: 'Modular Cassava Dehusking Machine', ipType: 'Utility Model', inventorName: 'Engr. Roberto Luna', college: 'College of Engineering and Agro-Industrial Technology', department: 'Agricultural Machinery Division', dateDisclosed: '2024-11-20', status: 'Ongoing', currentStage: 'Formality Examination' },
-  { id: 'TM-001', applicationNo: '4-2025-012901', title: 'UPLB Visual Identity System 2025', ipType: 'Trademark', inventorName: 'Prof. Juan Dela Cruz', college: 'College of Development Communication', department: 'Dept. of Communication Arts', dateDisclosed: '2025-04-05', status: 'Ongoing', currentStage: 'Registrability Report' },
-  { id: 'CR-001', applicationNo: 'CR-2026-001234', title: 'Educational Modules for Sustainable Agriculture', ipType: 'Copyright', inventorName: 'Prof. Carlos Mendoza', college: 'College of Agriculture and Food Science', department: 'Institute of Agricultural Education', dateDisclosed: '2026-04-22', status: 'Completed', currentStage: 'Certificate Issued' },
-  { id: 'UM-002', applicationNo: '2-2024-000876', title: 'Smart Irrigation Controller with LoRa Connectivity', ipType: 'Utility Model', inventorName: 'Dr. Ana Reyes', college: 'College of Engineering and Agro-Industrial Technology', department: 'Dept. of Agricultural Biosystems Engineering', dateDisclosed: '2024-02-18', status: 'Completed', currentStage: 'Certificate Issued', folderLink: 'https://drive.google.com/drive/folders/example-irrigation' },
-  { id: 'PRE-P-001', applicationNo: 'PRE-2026-001', title: 'Smart Irrigation System Using IoT Sensors', ipType: 'Patent', inventorName: 'Dr. Ana Reyes', college: 'College of Engineering and Agro-Industrial Technology', department: 'Dept. of Electrical Engineering', dateDisclosed: '2026-04-25', status: 'Ongoing', currentStage: 'For Drafting' },
-];
+const mockMyCases: AllCase[] = [];
 
 const ALL_COLLEGES = [...new Set(mockMyCases.map(c => c.college))].sort();
 
 export default function CHAllCasesDashboard() {
-  const [cases, setCases] = useState(mockMyCases);
+  const [cases, setCases] = useState<AllCase[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function fetchChCases() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        let query = supabase.from('ip_cases').select('*').order('created_at', { ascending: false });
+        if (user) {
+          query = query.or(`assigned_handler_id.eq.${user.id},assigned_handler_id.is.null`);
+        }
+        const { data } = await query;
+        if (data && data.length > 0) {
+          const mapped: AllCase[] = data.map((row) => ({
+            id: row.id,
+            applicationNo: row.ttbdo_app_no || row.ipophl_app_no || row.id.slice(0, 8),
+            title: row.title,
+            ipType: (row.ip_type || 'Patent') as any,
+            inventorName: 'UPLB Researcher',
+            college: 'College of Agriculture and Food Science',
+            department: 'Institute of Crop Science',
+            dateDisclosed: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
+            status: row.status === 'Completed' ? 'Completed' : 'Ongoing',
+            currentStage: row.current_stage || 'Pre-Protection',
+          }));
+          setCases(mapped);
+        } else {
+          setCases([]);
+        }
+      } catch (err) {
+        console.warn('CH all cases load notice:', err);
+      } finally {
+        setLoading(false);
+      }
+    }
+    fetchChCases();
+  }, []);
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('All');
   const [filterStatus, setFilterStatus] = useState('All');

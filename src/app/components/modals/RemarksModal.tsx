@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Dialog, DialogContent } from "../ui/Dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "../ui/dialog";
 import { toast } from "sonner";
 import { MessageSquare, Clock } from "lucide-react";
 
@@ -32,12 +32,11 @@ export function RemarksModal({ isOpen, onClose, item, onAddRemark }: RemarksModa
     
     const remark: Remark = {
       id: Math.random().toString(36).substr(2, 9),
-      author: "Admin User", // In a real app, this would be the logged-in user
+      author: "Admin User",
       text: newRemark.trim(),
       date: new Date().toISOString()
     };
 
-    // Simulate API call
     setTimeout(() => {
       onAddRemark(item.id, remark);
       setIsSubmitting(false);
@@ -48,10 +47,11 @@ export function RemarksModal({ isOpen, onClose, item, onAddRemark }: RemarksModa
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent 
-        title="Case Remarks" 
-        description={item.title}
-      >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Case Remarks</DialogTitle>
+          <DialogDescription>{item.title}</DialogDescription>
+        </DialogHeader>
         <div className="flex flex-col h-[500px]">
           <div className="flex-1 overflow-y-auto pr-2 space-y-4 mb-4">
             {remarks.length === 0 ? (
@@ -75,27 +75,27 @@ export function RemarksModal({ isOpen, onClose, item, onAddRemark }: RemarksModa
             )}
           </div>
 
-          <div className="border-t border-gray-200 pt-4 mt-auto">
-            <textarea
-              value={newRemark}
-              onChange={(e) => setNewRemark(e.target.value)}
-              placeholder="Type your remark here..."
-              rows={3}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-salmon-500 resize-none mb-3 text-sm"
-            />
-            <div className="flex justify-end gap-3">
-              <button
-                onClick={onClose}
-                className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
-              >
-                Close
-              </button>
+          <div className="border-t border-gray-100 pt-4">
+            <div className="flex gap-2">
+              <input
+                type="text"
+                placeholder="Type your remark here..."
+                value={newRemark}
+                onChange={(e) => setNewRemark(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSubmit();
+                  }
+                }}
+                className="flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-[#8d1436]"
+              />
               <button
                 onClick={handleSubmit}
                 disabled={isSubmitting || !newRemark.trim()}
-                className="px-4 py-2 text-sm font-medium text-white bg-salmon-600 rounded-lg hover:bg-salmon-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="px-4 py-2 bg-[#8d1436] text-white text-sm font-medium rounded-md hover:bg-[#70102b] disabled:opacity-50 transition-colors"
               >
-                {isSubmitting ? "Adding..." : "Add Remark"}
+                {isSubmitting ? "Adding..." : "Add"}
               </button>
             </div>
           </div>

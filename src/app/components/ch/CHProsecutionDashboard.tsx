@@ -1,7 +1,9 @@
+import { supabase } from '../../lib/supabase';
+import { StageRegressionModal } from '../modals/StageRegressionModal';
 import { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router';
-import { FolderOpen, MessageSquare, Check, ChevronDown, ChevronUp, ChevronRight, Search, Filter, AlertTriangle, Upload, X, CheckCircle, LayoutGrid, LayoutList, Send, Paperclip, Eye } from 'lucide-react';
-import CaseHandlerNav from '../CaseHandlerNav';
+import { FolderOpen, Pencil, MessageSquare, Check, ChevronDown, ChevronUp, ChevronRight, Search, Filter, AlertTriangle, Undo2, Upload, X, CheckCircle, LayoutGrid, LayoutList, Send, Paperclip, Eye } from 'lucide-react';
+import CaseHandlerNav from './CaseHandlerNav';
 import { LinkFolderModal } from '../modals/LinkFolderModal';
 import { UnifiedRemarksModal, UnifiedRemark, UnifiedRemarkReply } from '../modals/UnifiedRemarksModal';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
@@ -22,51 +24,87 @@ type ProsType = 'patent' | 'patent-to-um' | 'utility-model' | 'trademark' | 'cop
 
 interface Stage { label: string; sublabel?: string; warning?: boolean; }
 const STAGES: Record<ProsType, Stage[]> = {
-  patent:         [{ label: 'Filed' }, { label: 'Formality Examination' }, { label: 'Substantive Examination' }, { label: 'Granted', sublabel: 'Letters Patent Issued', warning: true }],
-  'patent-to-um': [{ label: 'Filed' }, { label: 'Formality Examination' }, { label: 'Substantive Examination' }, { label: 'Downgraded to UM' }, { label: 'Granted', sublabel: 'Letters Patent Issued', warning: true }],
-  'utility-model':[{ label: 'Filed' }, { label: 'Formality Examination' }, { label: 'Registered', sublabel: 'Certificate Issued' }],
-  trademark:      [{ label: 'Filed' }, { label: 'Registrability Report' }, { label: 'Registered', sublabel: 'Certificate Issued' }],
-  copyright:          [{ label: 'Filed' }, { label: 'Registered', sublabel: 'Certificate Issued' }],
-  'industrial-design':[{ label: 'Filed' }, { label: 'Registrability Report' }, { label: 'Registered', sublabel: 'Certificate Issued' }],
+  patent: [{ label: 'Filed' }, { label: 'Formality Examination' }, { label: 'Substantive Examination' }, { label: 'Granted', sublabel: 'Letters Patent Issued', warning: true }],
+  'patent-to-um': [
+    { label: 'Filed' },
+    { label: 'Formality Examination' },
+    { label: 'Substantive Examination' },
+    { label: 'Converted to Utility Model' },
+    { label: 'Registered', sublabel: 'Certificate Issued' },
+  ],
+  'utility-model': [{ label: 'Filed' }, { label: 'Formality Examination' }, { label: 'Registered', sublabel: 'Certificate Issued' }],
+  trademark: [{ label: 'Filed' }, { label: 'Registrability Report' }, { label: 'Registered', sublabel: 'Certificate Issued' }],
+  copyright: [{ label: 'Filed' }, { label: 'Registered', sublabel: 'Certificate Issued' }],
+  'industrial-design': [{ label: 'Filed' }, { label: 'Registrability Report' }, { label: 'Registered', sublabel: 'Certificate Issued' }],
 };
 
 const DETAIL_STEPS: Record<ProsType, { label: string; conditional?: boolean; stage: number }[]> = {
   patent: [
-    { label: 'Filing of Patent Application', stage: 0 }, { label: 'Acknowledgement & Filing Date', stage: 0 },
-    { label: 'Formality Examination Report', stage: 1 }, { label: 'Subsequent Formality Exam Report', stage: 1, conditional: true }, { label: 'First Publication', stage: 1 },
-    { label: 'Request for Substantive Examination', stage: 2 }, { label: 'Substantive Examination Report', stage: 2 }, { label: 'Subsequent Substantive Exam Report', stage: 2, conditional: true }, { label: 'Notice of Allowance', stage: 2 },
-    { label: 'Completion of Final Requirements', stage: 3 }, { label: 'Second Publication', stage: 3 }, { label: 'Issuance of Letters Patent', stage: 3 }, { label: 'Payment of Annuities', stage: 3 },
+    { label: 'Filing of Patent Application', stage: 0 },
+    { label: 'Acknowledgement & Filing Date', stage: 0 },
+    { label: 'Formality Examination Report', stage: 1 },
+    { label: 'Subsequent Formality Exam Report', stage: 1, conditional: true },
+    { label: 'First Publication', stage: 1 },
+    { label: 'Request for Substantive Examination', stage: 2 },
+    { label: 'Substantive Examination Report', stage: 2 },
+    { label: 'Subsequent Substantive Exam Report', stage: 2, conditional: true },
+    { label: 'Notice of Allowance', stage: 2 },
+    { label: 'Completion of Final Requirements', stage: 3 },
+    { label: 'Second Publication', stage: 3 },
+    { label: 'Issuance of Letters Patent', stage: 3 },
+    { label: 'Payment of Annuities', stage: 3 },
   ],
   'patent-to-um': [
-    { label: 'Filing of Patent Application', stage: 0 }, { label: 'Acknowledgement & Filing Date', stage: 0 },
-    { label: 'Formality Examination Report', stage: 1 }, { label: 'Subsequent Formality Exam Report', stage: 1, conditional: true }, { label: 'First Publication', stage: 1 },
-    { label: 'Request for Substantive Examination', stage: 2 }, { label: 'Substantive Examination Report', stage: 2 }, { label: 'Subsequent Substantive Exam Report', stage: 2, conditional: true }, { label: 'Notice of Allowance', stage: 2 },
-    { label: 'Completion of Final Requirements', stage: 4 }, { label: 'Second Publication', stage: 4 }, { label: 'Issuance of Letters Patent', stage: 4 }, { label: 'Payment of Annuities', stage: 4 },
+    { label: 'Filing of Patent Application', stage: 0 },
+    { label: 'Acknowledgement & Filing Date', stage: 0 },
+    { label: 'Formality Examination Report', stage: 1 },
+    { label: 'Subsequent Formality Exam Report', stage: 1, conditional: true },
+    { label: 'First Publication', stage: 1 },
+    { label: 'Request for Substantive Examination', stage: 2 },
+    { label: 'Substantive Examination Report', stage: 2 },
+    { label: 'Subsequent Substantive Exam Report', stage: 2, conditional: true },
+    { label: 'Notice of Final Refusal', stage: 2 },
+    { label: 'Request to Convert to Utility Model', stage: 3 },
+    { label: 'Order to Grant Request', stage: 3 },
+    { label: 'Utility Model Formality Examination Report', stage: 3 },
+    { label: 'Subsequent Formality Exam Report', stage: 3, conditional: true },
+    { label: 'Notice of Publication', stage: 3 },
+    { label: 'Issuance of Certificate', stage: 4 },
   ],
   'utility-model': [
-    { label: 'Filing of Utility Model Application', stage: 0 }, { label: 'Acknowledgement & Filing Date', stage: 0 },
-    { label: 'Formality Examination Report', stage: 1 }, { label: 'Subsequent Formality Exam Report', stage: 1, conditional: true }, { label: 'Notice of Publication', stage: 1 },
+    { label: 'Filing of Utility Model Application', stage: 0 },
+    { label: 'Acknowledgement & Filing Date', stage: 0 },
+    { label: 'Formality Examination Report', stage: 1 },
+    { label: 'Subsequent Formality Exam Report', stage: 1, conditional: true },
+    { label: 'Notice of Publication', stage: 1 },
     { label: 'Issuance of Certificate', stage: 2 },
   ],
   trademark: [
-    { label: 'Filing of Trademark Application', stage: 0 }, { label: 'Acknowledgement & Filing Date', stage: 0 },
-    { label: 'Registrability Report', stage: 1 }, { label: 'Subsequent Action', stage: 1, conditional: true }, { label: 'Notice of Allowance', stage: 1 },
+    { label: 'Filing of Trademark Application', stage: 0 },
+    { label: 'Acknowledgement & Filing Date', stage: 0 },
+    { label: 'Registrability Report', stage: 1 },
+    { label: 'Subsequent Action', stage: 1, conditional: true },
+    { label: 'Notice of Allowance', stage: 1 },
     { label: 'Issuance of Certificate', stage: 2 },
   ],
   copyright: [
-    { label: 'Filing of Copyright Application', stage: 0 }, { label: 'Claim Stub Issued', stage: 0 },
+    { label: 'Filing of Copyright Application', stage: 0 },
+    { label: 'Claim Stub Issued', stage: 0 },
     { label: 'Issuance of Certificate', stage: 1 },
   ],
   'industrial-design': [
-    { label: 'Filing of Industrial Design Application', stage: 0 }, { label: 'Acknowledgement & Filing Date', stage: 0 },
-    { label: 'Registrability Report', stage: 1 }, { label: 'Subsequent Action', stage: 1, conditional: true }, { label: 'Notice of Allowance', stage: 1 },
+    { label: 'Filing of Industrial Design Application', stage: 0 },
+    { label: 'Acknowledgement & Filing Date', stage: 0 },
+    { label: 'Registrability Report', stage: 1 },
+    { label: 'Subsequent Action', stage: 1, conditional: true },
+    { label: 'Notice of Allowance', stage: 1 },
     { label: 'Issuance of Certificate', stage: 2 },
   ],
 };
 
 interface AttachedFile { name: string; size: number; uploadedAt: string; folder: 'attached files'; }
 interface ProsCase {
-  id: string; applicationNo: string; title: string; inventorName: string; college: string;
+  id: string; ttbdoAppNo?: string; applicationNo: string; title: string; inventorName: string; college: string;
   department: string; contactEmail: string; fundingAgency: string; filedDate: string;
   dateDisclosed: string; publicDisclosureDate?: string; currentStage: number; prosType: ProsType; ipTypeLabel: string;
   category: 'Patent' | 'Industrial Design' | 'Utility Model' | 'Trademark' | 'Copyright';
@@ -77,11 +115,7 @@ interface ProsCase {
   responseRequests?: ResponseRequest[];
 }
 
-const mockMyCases: ProsCase[] = [
-  { id: 'P-001', applicationNo: '1-2024-500112', title: 'Novel Biocontrol Agent from Indigenous Philippine Plants', description: 'A microbial formulation derived from indigenous Philippine plant extracts with proven efficacy against major fungal pathogens affecting rice and corn crops in tropical lowland environments.', inventorName: 'Dr. Maria Santos', college: 'College of Agriculture and Food Science', department: 'Institute of Crop Science', contactEmail: 'msantos@up.edu.ph', fundingAgency: 'DOST-PCAARRD', filedDate: '2024-11-05', dateDisclosed: '2024-10-01', publicDisclosureDate: '2024-09-12', currentStage: 2, prosType: 'patent', ipTypeLabel: 'Patent', category: 'Patent', status: 'Active', folderLink: 'https://drive.google.com/drive/folders/example-biocontrol', secondaryInventors: ['Dr. Jose Reyes', 'Ms. Carla Bautista'], responseRequests: [{ id: 'rr-p1', message: 'Please provide the updated specification document for the biocontrol formulation.', requestDate: '2026-07-05T10:00:00', status: 'pending' }] },
-  { id: 'UM-001', applicationNo: '2-2025-001234', title: 'Modular Cassava Dehusking Machine', description: 'A manually operated cassava dehusking unit with interchangeable drum modules, designed for small-scale processing cooperatives with no electrical infrastructure.', inventorName: 'Engr. Roberto Luna', college: 'College of Engineering and Agro-Industrial Technology', department: 'Agricultural Machinery Division', contactEmail: 'rluna@up.edu.ph', fundingAgency: 'Internal UPLB Grant', filedDate: '2025-01-08', dateDisclosed: '2024-11-20', publicDisclosureDate: '2024-10-05', currentStage: 1, prosType: 'utility-model', ipTypeLabel: 'Utility Model', category: 'Utility Model', status: 'Active', unifiedRemarks: [{ id: 'ra1', author: 'Admin', role: 'admin', text: 'Please follow up on the formality exam report schedule with IPOPHL.', date: '2026-07-05T10:00:00', read: false, resolved: false }], secondaryInventors: ['Engr. Danilo Cruz'] },
-  { id: 'TM-001', applicationNo: '4-2025-012901', title: 'UPLB Visual Identity System 2025', description: "The updated UPLB brand identity system comprising the revised university seal, wordmarks, color palette, and typographic guidelines adopted for official university communications.", inventorName: 'Prof. Juan Dela Cruz', college: 'College of Development Communication', department: 'Dept. of Communication Arts', contactEmail: 'jdelacruz@up.edu.ph', fundingAgency: 'University Funds', filedDate: '2025-06-10', dateDisclosed: '2025-04-05', currentStage: 1, prosType: 'trademark', ipTypeLabel: 'Trademark', category: 'Trademark', status: 'Active' },
-];
+const mockMyCases: ProsCase[] = [];
 
 const CATEGORY_OPTIONS = ['All', 'Patent', 'Industrial Design', 'Utility Model', 'Trademark', 'Copyright'];
 
@@ -197,7 +231,51 @@ function FileViewerModal({ name, url, onClose }: { name: string; url?: string; o
 }
 
 export default function CHProsecutionDashboard() {
-  const [cases, setCases] = useState<ProsCase[]>(mockMyCases.map(c => ({ ...c, completedDetailSteps: new Set<number>() })));
+  const [cases, setCases] = useState<ProsCase[]>([]);
+  const [loadingCases, setLoadingCases] = useState(true);
+
+  useEffect(() => {
+    async function fetchProsCases() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        let query = supabase.from('ip_cases').select('*').eq('current_stage', 'Prosecution').order('created_at', { ascending: false });
+        if (user) {
+          query = query.or(`assigned_handler_id.eq.${user.id},assigned_handler_id.is.null`);
+        }
+        const { data } = await query;
+        if (data && data.length > 0) {
+          const mapped: ProsCase[] = data.map((row) => ({
+            id: row.id,
+            ttbdoAppNo: row.ttbdo_app_no || row.id.slice(0, 8),
+            applicationNo: row.ipophl_app_no || row.ttbdo_app_no || row.id.slice(0, 8),
+            title: row.title,
+            description: row.title,
+            inventorName: 'UPLB Researcher',
+            college: 'College of Agriculture and Food Science',
+            department: 'Institute of Crop Science',
+            contactEmail: 'researcher@up.edu.ph',
+            fundingAgency: 'DOST-PCAARRD',
+            filedDate: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
+            dateDisclosed: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
+            currentStage: 1,
+            prosType: (row.ip_type.toLowerCase().includes('model') ? 'utility-model' : row.ip_type.toLowerCase().includes('trademark') ? 'trademark' : 'patent') as any,
+            ipTypeLabel: row.ip_type || 'Patent',
+            category: (row.ip_type === 'Trademark' ? 'Trademark' : row.ip_type === 'Copyright' ? 'Copyright' : 'Patent') as any,
+            status: (row.status || 'Active') as any,
+            completedDetailSteps: new Set<number>(),
+          }));
+          setCases(mapped);
+        } else {
+          setCases([]);
+        }
+      } catch (err) {
+        console.warn('CH prosecution load notice:', err);
+      } finally {
+        setLoadingCases(false);
+      }
+    }
+    fetchProsCases();
+  }, []);
   const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
   const [expandedDetails, setExpandedDetails] = useState<Set<string>>(new Set());
   const [expandedSubStages, setExpandedSubStages] = useState<Set<string>>(new Set());
@@ -232,6 +310,7 @@ export default function CHProsecutionDashboard() {
   const [downgradePrompt, setDowngradePrompt] = useState<ProsCase | null>(null);
   const [downgradeConfirm, setDowngradeConfirm] = useState(false);
   const [keepPatentConfirm, setKeepPatentConfirm] = useState(false);
+  const [regressCase, setRegressCase] = useState<ProsCase | null>(null);
   const [advanceConfirm, setAdvanceConfirm] = useState<ProsCase | null>(null);
   const [responseCase, setResponseCase] = useState<ProsCase | null>(null);
   const [showNewRequest, setShowNewRequest] = useState(false);
@@ -241,6 +320,19 @@ export default function CHProsecutionDashboard() {
   const [reqFiles, setReqFiles] = useState<File[]>([]);
   const [newReqFiles, setNewReqFiles] = useState<File[]>([]);
   const [viewingFile, setViewingFile] = useState<{ name: string; url?: string } | null>(null);
+  const [editIpophlCase, setEditIpophlCase] = useState<{ id: string; ttbdoNo: string; currentVal: string } | null>(null);
+  const [ipophlInput, setIpophlInput] = useState('');
+  const handleSaveIpophlNo = async (id: string, newVal: string) => {
+    update(id, { applicationNo: newVal.trim() });
+    setEditIpophlCase(null);
+    try {
+      await supabase.from('ip_cases').update({
+        ipophl_app_no: newVal.trim(),
+      }).or(`id.eq.${id},ttbdo_app_no.eq.${id}`);
+    } catch (e) {
+      console.warn('Could not sync IPOPHL app # to Supabase:', e);
+    }
+  };
   const [fileUrlMap, setFileUrlMap] = useState<Record<string, string>>({});
   const reqFileRef = useRef<HTMLInputElement>(null);
   const newReqFileRef = useRef<HTMLInputElement>(null);
@@ -402,7 +494,15 @@ export default function CHProsecutionDashboard() {
                     const remarksCount = (case_.unifiedRemarks ?? []).length;
                     return (
                       <tr key={case_.id} className="hover:bg-gray-50 transition-colors">
-                        <td className="px-5 py-4 whitespace-nowrap"><span className="text-xs font-mono text-[#8d1436] font-semibold">{case_.applicationNo}</span></td>
+                        <td className="px-5 py-4 whitespace-nowrap">
+                          <div className="flex flex-col gap-0.5">
+                            <span className="text-[10px] font-mono text-gray-500 font-medium">TTBDO: {case_.ttbdoAppNo || 'TTBDO-2026-001'}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-mono text-[#8d1436] font-semibold">IPOPHL: {case_.applicationNo || 'Pending'}</span>
+                              <button onClick={() => { setEditIpophlCase({ id: case_.id, ttbdoNo: case_.ttbdoAppNo || 'TTBDO-2026-001', currentVal: case_.applicationNo }); setIpophlInput(case_.applicationNo); }} className="p-0.5 text-gray-400 hover:text-[#8d1436]" title="Edit IPOPHL App #"><Pencil className="w-3 h-3" /></button>
+                            </div>
+                          </div>
+                        </td>
                         <td className="px-5 py-4 max-w-[220px]"><p className="text-sm font-medium text-gray-900 truncate" title={case_.title}>{case_.title}</p><p className="text-xs text-gray-500 truncate">{case_.inventorName}</p></td>
                         <td className="px-5 py-4 whitespace-nowrap"><span className="text-xs px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full font-medium">{case_.ipTypeLabel}</span></td>
                         <td className="px-5 py-4 whitespace-nowrap"><StatusChip status={case_.status} /></td>
@@ -458,7 +558,17 @@ export default function CHProsecutionDashboard() {
                   <div className="flex items-start justify-between mb-5">
                     <div className="flex-1">
                       <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        <span className="text-xs font-mono text-[#8d1436] font-semibold">{case_.applicationNo}</span>
+                        <span className="text-xs font-mono bg-white px-2 py-0.5 rounded border border-gray-300 text-gray-700 font-semibold" title="Internal TTBDO Application Number">
+                          TTBDO: {case_.ttbdoAppNo || 'TTBDO-2026-001'}
+                        </span>
+                        <div className="flex items-center gap-1 bg-[#fdf0f3] px-2 py-0.5 rounded border border-[#8d1436]/20">
+                          <span className="text-xs font-mono text-[#8d1436] font-semibold" title="Official IPOPHL Application Number">
+                            IPOPHL: {case_.applicationNo || 'Pending'}
+                          </span>
+                          <button onClick={() => { setEditIpophlCase({ id: case_.id, ttbdoNo: case_.ttbdoAppNo || 'TTBDO-2026-001', currentVal: case_.applicationNo }); setIpophlInput(case_.applicationNo); }} className="text-gray-400 hover:text-[#8d1436] transition-colors ml-0.5" title="Update IPOPHL Application Number">
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        </div>
                         <span className="text-xs px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full font-medium">{case_.ipTypeLabel}</span>
                         <StatusChip status={case_.status} />
                       </div>
@@ -495,15 +605,25 @@ export default function CHProsecutionDashboard() {
                     <span className="font-semibold">{isComplete ? `${case_.status} — ${stages[stages.length-1]?.sublabel ?? 'Complete'}` : `Currently: ${stages[case_.currentStage]?.label ?? 'Processing'}`}</span>
                     <span className="ml-auto text-xs text-gray-500 font-medium">{pct}% complete</span>
                     {!isComplete && (
-                      <button onClick={() => {
-                        if (case_.prosType === 'patent' && case_.currentStage === 2) {
-                          setDowngradePrompt(case_);
-                        } else {
-                          setAdvanceConfirm(case_);
-                        }
-                      }} className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-[#8d1436] text-white text-xs font-semibold rounded-lg hover:bg-[#7a1130] transition-colors">
-                        <Check className="w-3.5 h-3.5" /> {case_.prosType === 'patent' && case_.currentStage === 2 ? 'Complete Step' : 'Advance Stage'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {case_.currentStage > 0 && (
+                          <button
+                            onClick={() => setRegressCase(case_)}
+                            className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 border border-gray-300 bg-white text-gray-700 text-xs font-semibold rounded-lg hover:bg-gray-50 transition-colors"
+                          >
+                            <Undo2 className="w-3.5 h-3.5 text-gray-500" /> Regress Stage
+                          </button>
+                        )}
+                        <button onClick={() => {
+                          if (case_.prosType === 'patent' && case_.currentStage === 2) {
+                            setDowngradePrompt(case_);
+                          } else {
+                            setAdvanceConfirm(case_);
+                          }
+                        }} className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-[#8d1436] text-white text-xs font-semibold rounded-lg hover:bg-[#7a1130] transition-colors">
+                          <Check className="w-3.5 h-3.5" /> {case_.prosType === 'patent' && case_.currentStage === 2 ? 'Complete Step' : 'Advance Stage'}
+                        </button>
+                      </div>
                     )}
                   </div>
 
@@ -892,6 +1012,33 @@ export default function CHProsecutionDashboard() {
           {viewingFile && <FileViewerModal name={viewingFile.name} url={viewingFile.url} onClose={() => setViewingFile(null)} />}
         </div>
       )}
+
+      {/* IPOPHL App # Edit Modal */}
+      {editIpophlCase && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setEditIpophlCase(null)} />
+          <div className="relative bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm">
+            <h3 className="text-base font-bold text-gray-900 mb-1">Update IPOPHL Application #</h3>
+            <p className="text-xs text-gray-500 mb-4">Internal TTBDO Ref: <span className="font-mono font-semibold text-gray-700">{editIpophlCase.ttbdoNo}</span></p>
+            <div className="mb-4">
+              <label className="block text-xs font-semibold text-gray-700 mb-1.5">Official IPOPHL Application Number</label>
+              <input
+                type="text"
+                value={ipophlInput}
+                onChange={e => setIpophlInput(e.target.value)}
+                placeholder="e.g. 1-2024-500112"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436]"
+              />
+              <p className="text-[10px] text-gray-400 mt-1">Accorded by IPOPHL after application filing.</p>
+            </div>
+            <div className="flex gap-2 justify-end">
+              <button onClick={() => setEditIpophlCase(null)} className="px-3 py-2 text-xs text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>
+              <button onClick={() => handleSaveIpophlNo(editIpophlCase.id, ipophlInput)} className="px-4 py-2 text-xs font-semibold text-white bg-[#8d1436] rounded-lg hover:bg-[#7a1130]">Save IPOPHL #</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <LinkFolderModal isOpen={!!folderCase} onClose={() => setFolderCase(null)} item={folderCase} onSave={handleSaveFolder} onAttachFiles={handleAttachFiles} />
       <UnifiedRemarksModal isOpen={!!remarksCase} onClose={() => setRemarksCase(null)} item={remarksCase} currentRole="handler" onAddRemark={handleAddRemark} onMarkResolved={handleMarkResolved} onMarkRead={handleMarkRead} onAddReply={handleAddReply} />
       {stepConfirm && <StepConfirmModal stepLabel={stepConfirm.stepLabel} hasDrive={!!stepConfirm.case_.folderLink} onConfirm={() => handleCompleteDetailStep(stepConfirm.case_.id, stepConfirm.stepIdx)} onClose={() => setStepConfirm(null)} />}

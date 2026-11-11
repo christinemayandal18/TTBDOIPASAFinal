@@ -1,7 +1,8 @@
+import { supabase } from '../../lib/supabase';
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router';
 import { FolderOpen, MessageSquare, Check, AlertTriangle, Search, Filter, CalendarClock, Bell, Upload, X, CheckCircle2, ArrowRightLeft, LayoutGrid, LayoutList, ChevronDown, ChevronUp, Send, Pencil, Paperclip, Eye, ClipboardList, Plus, Minus, Download } from 'lucide-react';
-import CaseHandlerNav from '../CaseHandlerNav';
+import CaseHandlerNav from './CaseHandlerNav';
 import { LinkFolderModal } from '../modals/LinkFolderModal';
 import { UnifiedRemarksModal, UnifiedRemark, UnifiedRemarkReply } from '../modals/UnifiedRemarksModal';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
@@ -114,60 +115,7 @@ function isToday(d?: string): boolean {
   return t.getFullYear() === n.getFullYear() && t.getMonth() === n.getMonth() && t.getDate() === n.getDate();
 }
 
-const mockMyCases: CHCase[] = [
-  {
-    id: 'PRE-2026-001', title: 'Smart Irrigation System Using IoT Sensors',
-    description: 'An automated irrigation system using moisture sensors and weather data.',
-    ipType: 'Patent', dateDisclosed: '2026-04-25', inventorName: 'Dr. Ana Reyes',
-    secondaryInventors: ['Engr. Jose Delos Santos', 'Dr. Carla Bautista'],
-    college: 'College of Engineering and Agro-Industrial Technology',
-    department: 'Dept. of Agricultural and Biosystems Engineering',
-    fundingAgency: 'DOST-PCAARRD', contactEmail: 'areyes@up.edu.ph',
-    currentStep: 3, deadline: '2026-07-05', extensionApproved: true,
-  },
-  {
-    id: 'PRE-2026-004', title: 'Bio-based Edible Coating for Tropical Fruits',
-    description: 'A novel plant-based coating formulated to extend shelf life of exported mangoes.',
-    ipType: 'Patent', dateDisclosed: '2026-05-02', publicDisclosureDate: '2026-04-15', inventorName: 'Dr. Maria Santos',
-    secondaryInventors: ['Dr. Liza Fernandez', 'Prof. Ramon Aquino', 'Engr. Sophia Lee'],
-    college: 'College of Agriculture and Food Science',
-    department: 'Institute of Food Science and Technology',
-    fundingAgency: 'DA-BAR', contactEmail: 'msantos@up.edu.ph',
-    currentStep: 2, deadline: '2026-07-09',
-    folderLink: 'https://drive.google.com/drive/folders/example-biocoating',
-    transferredFrom: 'Carlos Mendoza',
-    responseRequests: [{
-      id: 'rr1',
-      message: 'Please provide the complete list of inventors and their respective contributions to the edible coating formulation. Also attach the most recent lab report.',
-      requestDate: '2026-07-08T10:00:00',
-      status: 'active',
-      thread: [
-        { id: 'rpl-1', author: 'applicant', text: 'Dr. Liza Fernandez contributed the polymer base formula, Prof. Ramon Aquino led the shelf-life trials, and Engr. Sophia Lee handled materials sourcing. Lab report attached above.', date: '2026-07-09T08:30:00', attachmentName: 'lab_report_v3.pdf' },
-      ],
-    }],
-  },
-  {
-    id: 'PRE-2026-010', title: 'Solar-Powered Grain Drying System',
-    description: 'A utility model for an energy-efficient grain drying unit.',
-    ipType: 'Utility Model', dateDisclosed: '2026-05-15', inventorName: 'Engr. Danilo Cruz',
-    college: 'College of Engineering and Agro-Industrial Technology',
-    department: 'Dept. of Mechanical Engineering',
-    fundingAgency: 'DOST-PCAARRD', contactEmail: 'dcruz@up.edu.ph', currentStep: 2,
-  },
-  {
-    id: 'PRE-2026-008', title: 'Field Guide to Philippine Endemic Orchids',
-    description: 'An illustrated field guide detailing 50 endemic orchid species.',
-    ipType: 'Copyright', dateDisclosed: '2026-05-08', inventorName: 'Dr. Patricia Alcantara',
-    college: 'Museum of Natural History', department: 'Botanical Herbarium',
-    fundingAgency: 'CHED', contactEmail: 'palcantara@up.edu.ph',
-    currentStep: 1, deadline: '2026-07-25',
-    unifiedRemarks: [{
-      id: 'r_admin1', author: 'Admin', role: 'admin',
-      text: 'Please verify authorship documents for all orchid illustrations before endorsing to OC.',
-      date: '2026-07-01T14:00:00', read: false, resolved: false,
-    }],
-  },
-];
+const mockMyCases: CHCase[] = [];
 
 type StepState = 'accomplished' | 'ongoing' | 'blocked' | 'pending';
 function getStepState(idx: number, cur: number, blocked: boolean): StepState {
@@ -717,7 +665,45 @@ function FileViewerModal({ name, url, onClose }: { name: string; url?: string; o
 }
 
 export default function CHPreProtectionDashboard() {
-  const [cases, setCases] = useState(mockMyCases);
+  const [cases, setCases] = useState<CHCase[]>([]);
+  const [loadingCases, setLoadingCases] = useState(true);
+
+  useEffect(() => {
+    async function loadHandlerCases() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        let query = supabase.from('ip_cases').select('*').eq('current_stage', 'Pre-Protection').order('created_at', { ascending: false });
+        if (user) {
+          query = query.or(`assigned_handler_id.eq.${user.id},assigned_handler_id.is.null`);
+        }
+        const { data } = await query;
+        if (data && data.length > 0) {
+          const mapped: CHCase[] = data.map((c) => ({
+            id: c.ttbdo_app_no || c.id,
+            title: c.title,
+            description: c.title,
+            ipType: c.ip_type as IPType,
+            dateDisclosed: c.created_at ? c.created_at.split('T')[0] : '2026-05-01',
+            inventorName: 'UPLB Inventor',
+            college: 'University of the Philippines Los Baños',
+            department: 'TTBDO',
+            fundingAgency: 'TTBDO Fund',
+            contactEmail: 'inventor@up.edu.ph',
+            currentStep: 2,
+            deadline: c.due_date || '2026-11-30',
+          }));
+          setCases(mapped);
+        } else {
+          setCases([]);
+        }
+      } catch (err) {
+        console.warn('Live handler cases error:', err);
+      } finally {
+        setLoadingCases(false);
+      }
+    }
+    loadHandlerCases();
+  }, []);
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('All');
   const [filterProgress, setFilterProgress] = useState<'All' | 'Ongoing' | 'Completed'>('All');
@@ -747,10 +733,29 @@ export default function CHPreProtectionDashboard() {
   const [confirmDialog, setConfirmDialog] = useState<{ title: string; message: string; confirmLabel?: string; variant?: 'default' | 'danger' | 'warning'; onConfirm: () => void } | null>(null);
   const confirm = (title: string, message: string, onConfirm: () => void, opts?: { confirmLabel?: string; variant?: 'default' | 'danger' | 'warning' }) =>
     setConfirmDialog({ title, message, onConfirm, ...opts });
-  const handleSavePasReport = (caseId: string, data: PASReportData) => {
+  const handleSavePasReport = async (caseId: string, data: PASReportData) => {
     const updated = { ...pasReports, [caseId]: data };
     setPasReports(updated);
     savePasReports(updated);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      await supabase.from('pas_reports').upsert({
+        status: data.status,
+        content: data,
+        university: data.university,
+        researchers: data.researchers,
+        abstract: data.abstract,
+        novelty: data.novelty,
+        inventiveness: data.inventiveness,
+        industrial_applicability: data.industrialApplicability,
+        recommendation: data.recommendation,
+        handler_id: user?.id || null,
+        conducted_by: user?.id || null,
+        conducted_date: new Date().toISOString().split('T')[0],
+      });
+    } catch (e) {
+      console.warn('PAS report sync notice:', e);
+    }
   };
 
   useEffect(() => {

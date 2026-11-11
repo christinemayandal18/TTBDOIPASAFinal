@@ -40,24 +40,21 @@ function getFileIconSmall(name: string) {
   return <File className="w-4 h-4 text-gray-400" />;
 }
 
-// Mock pre-existing files that simulate an auto-linked Drive folder
-const MOCK_DRIVE_FILES: AttachedFile[] = [
-  { name: 'Invention_Disclosure_Form.pdf', size: 245000, uploadedAt: '2026-06-10T09:00:00', folder: 'attached files' },
-  { name: 'Prior_Art_Search_Report.pdf', size: 1820000, uploadedAt: '2026-06-15T14:30:00', folder: 'attached files' },
-  { name: 'Inventors_Declaration.docx', size: 89000, uploadedAt: '2026-06-18T11:20:00', folder: 'attached files' },
-];
+// Uploaded file attachments for linked case folder
+const MOCK_DRIVE_FILES: AttachedFile[] = [];
 
 export function LinkFolderModal({ isOpen, onClose, item, onSave, onAttachFiles }: LinkFolderModalProps) {
-  const [files, setFiles] = useState<AttachedFile[]>(() => {
-    const attached = item?.attachedFiles ?? [];
-    // Merge mock files with any user-attached files (avoid duplicates)
-    const mockFiltered = MOCK_DRIVE_FILES.filter(m => !attached.find(a => a.name === m.name));
-    return [...mockFiltered, ...attached];
-  });
+  const [files, setFiles] = useState<AttachedFile[]>(() => item?.attachedFiles ?? []);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [deleteConfirmFile, setDeleteConfirmFile] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (item?.attachedFiles) {
+      setFiles(item.attachedFiles);
+    }
+  }, [item?.attachedFiles]);
 
   useEffect(() => {
     if (isOpen && item && !item.folderLink) {
@@ -80,9 +77,7 @@ export function LinkFolderModal({ isOpen, onClose, item, onSave, onAttachFiles }
     }));
     const updated = [...files, ...added];
     setFiles(updated);
-    // Only pass non-mock files to parent
-    const userFiles = updated.filter(f => !MOCK_DRIVE_FILES.find(m => m.name === f.name));
-    onAttachFiles?.(item.id, userFiles);
+    onAttachFiles?.(item.id, updated);
     toast.success(`${newFiles.length} file${newFiles.length > 1 ? 's' : ''} uploaded`);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -90,8 +85,7 @@ export function LinkFolderModal({ isOpen, onClose, item, onSave, onAttachFiles }
   const handleRemove = (name: string) => {
     const updated = files.filter(f => f.name !== name);
     setFiles(updated);
-    const userFiles = updated.filter(f => !MOCK_DRIVE_FILES.find(m => m.name === f.name));
-    onAttachFiles?.(item.id, userFiles);
+    onAttachFiles?.(item.id, updated);
     if (selectedFile === name) setSelectedFile(null);
     setDeleteConfirmFile(null);
     toast.success(`"${name}" removed from folder`);

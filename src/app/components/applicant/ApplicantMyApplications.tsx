@@ -1,12 +1,14 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useLocation } from 'react-router';
+import { useLocation, Link } from 'react-router';
+import { supabase } from '../../lib/supabase';
+import { UnifiedApplicantCaseDetail } from './UnifiedApplicantCaseDetail';
 import { FolderOpen, Bell, Search, Calendar, Check, AlertTriangle, X, Send, ChevronRight, MessageSquare, Eye, Pencil, Printer, RefreshCw, Lock, Plus, Trash2, Paperclip, Download, FileText, Info, ClipboardList } from 'lucide-react';
 import ApplicantNav from './ApplicantNav';
 import { LinkFolderModal } from '../modals/LinkFolderModal';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
 
 const PAS_STORAGE_KEY = 'ipasa_pas_reports';
-interface ApplicantPASReport { status: 'draft' | 'pending_approval' | 'approved'; title?: string; researchers?: string; abstract?: string; keywords?: string; recommendation?: string; novelty?: string; noveltyNotes?: string; inventiveness?: string; inventivenessNotes?: string; industrialApplicability?: string; industrialApplicabilityNotes?: string; conductedBy?: string; conductedDate?: string; reviewedBy?: string; reviewedDate?: string; ipcEntries?: { code: string; description: string; subEntries?: { code: string; description: string }[] }[]; [key: string]: unknown; }
+interface ApplicantPASReport { status: 'draft' | 'pending_approval' | 'approved'; title?: string; researchers?: string; abstract?: string; keywords?: string; recommendation?: string; novelty?: string; noveltyNotes?: string; inventiveness?: string; inventivenessNotes?: string; industrialApplicability?: string; industrialApplicabilityNotes?: string; conductedBy?: string; conductedDate?: string; reviewedBy?: string; reviewedDate?: string; ipcEntries?: { code: string; description: string; subEntries?: { code: string; description: string }[] }[];[key: string]: unknown; }
 function loadApplicantPasReports(): Record<string, ApplicantPASReport> {
   try { const raw = localStorage.getItem(PAS_STORAGE_KEY); return raw ? JSON.parse(raw) : {}; } catch { return {}; }
 }
@@ -41,7 +43,27 @@ ${ipcEntries.length ? `<h2>IPC Classification</h2><table><thead><tr><th>Code</th
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-function ApplicantPASModal({ report, title, onClose }: { report: ApplicantPASReport; title: string; onClose: () => void }) {
+function ApplicantPASModal({ report, title, onClose }: { report: ApplicantPASReport | null; title: string; onClose: () => void }) {
+  if (!report) {
+    return (
+      <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+        <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+        <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 text-center">
+          <div className="w-12 h-12 rounded-full bg-[#fdf0f3] flex items-center justify-center mx-auto mb-3 text-[#8d1436]">
+            <ClipboardList className="w-6 h-6" />
+          </div>
+          <h3 className="text-base font-bold text-gray-900 mb-1">Prior Art Search In Progress</h3>
+          <p className="text-xs text-gray-500 mb-3">{title}</p>
+          <p className="text-xs text-gray-600 leading-relaxed mb-5">
+            The formal Prior Art Search report is currently being evaluated or awaiting administrative approval. It will appear here once officially approved by the TTBDO.
+          </p>
+          <button onClick={onClose} className="px-5 py-2 bg-[#8d1436] text-white rounded-xl text-xs font-semibold hover:bg-[#7a1130] transition-colors">
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  }
   const fmt = (s?: string) => s ? new Date(s).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
   const yesNo = (v?: string) => v === 'yes' ? <span className="text-green-700 font-semibold">Yes</span> : v === 'no' ? <span className="text-red-600 font-semibold">No</span> : <span className="text-gray-400">—</span>;
   return (
@@ -156,15 +178,19 @@ interface AppInventor { name: string; email: string; contribution: string; royal
 interface Application {
   id: string; title: string; ipType: IPType;
   submittedDate: string; handler?: string;
+  handlerEmail?: string; handlerRole?: string;
   description: string; college: string; department?: string; fundingAgency: string; contactEmail: string;
   publicDisclosureDate?: string; publicDisclosureDesc?: string;
   hasPublicDisclosure?: 'yes' | 'no';
   inventors?: AppInventor[];
+  primaryInventor?: string;
+  dateDisclosed?: string;
   stage: AppStage;
   // pre-protection fields
-  currentStep?: number; blocked?: boolean;
+  currentStep?: number; blocked?: boolean; blockedReason?: string;
   // prosecution fields
   applicationNo?: string; prosType?: ProsType; currentProsStage?: number; prosStatus?: string;
+  isConvertedToUm?: boolean; filedDate?: string;
   responseRequests?: ResponseRequest[];
   secondaryInventors?: string[];
   editUsed?: boolean;
@@ -178,37 +204,37 @@ interface StepDef { positive: string; negative: string; }
 
 const STEPS: Record<IPType, StepDef[]> = {
   Patent: [
-    { positive: 'Submitted',             negative: 'Incomplete' },
+    { positive: 'Submitted', negative: 'Incomplete' },
     { positive: 'Case Handler Assigned', negative: 'For Assignment' },
     { positive: 'Prior Art Search Done', negative: 'Under Evaluation' },
-    { positive: 'Draft Done',            negative: 'For Drafting' },
-    { positive: 'Endorsed to OC',        negative: 'For Endorsement' },
-    { positive: 'Filed for Patent',      negative: 'For Filing' },
+    { positive: 'Draft Done', negative: 'For Drafting' },
+    { positive: 'Endorsed to OC', negative: 'For Endorsement' },
+    { positive: 'Filed for Patent', negative: 'For Filing' },
   ],
   'Utility Model': [
-    { positive: 'Submitted',             negative: 'Incomplete' },
+    { positive: 'Submitted', negative: 'Incomplete' },
     { positive: 'Case Handler Assigned', negative: 'For Assignment' },
     { positive: 'Prior Art Search Done', negative: 'Under Evaluation' },
-    { positive: 'Draft Done',            negative: 'For Drafting' },
-    { positive: 'Endorsed to OC',        negative: 'For Endorsement' },
+    { positive: 'Draft Done', negative: 'For Drafting' },
+    { positive: 'Endorsed to OC', negative: 'For Endorsement' },
     { positive: 'Filed for Utility Model', negative: 'For Filing' },
   ],
   Copyright: [
-    { positive: 'Submitted',             negative: 'Incomplete' },
+    { positive: 'Submitted', negative: 'Incomplete' },
     { positive: 'Case Handler Assigned', negative: 'For Assignment' },
-    { positive: 'Endorsed to OC',        negative: 'Under Review' },
-    { positive: 'Filed for Copyright',   negative: 'For Filing' },
+    { positive: 'Endorsed to OC', negative: 'Under Review' },
+    { positive: 'Filed for Copyright', negative: 'For Filing' },
   ],
   Trademark: [
-    { positive: 'Submitted',             negative: 'Incomplete' },
+    { positive: 'Submitted', negative: 'Incomplete' },
     { positive: 'Case Handler Assigned', negative: 'For Assignment' },
-    { positive: 'Endorsed to OC',        negative: 'Under Review' },
-    { positive: 'Filed for Trademark',   negative: 'For Filing' },
+    { positive: 'Endorsed to OC', negative: 'Under Review' },
+    { positive: 'Filed for Trademark', negative: 'For Filing' },
   ],
   'Industrial Design': [
-    { positive: 'Submitted',             negative: 'Incomplete' },
+    { positive: 'Submitted', negative: 'Incomplete' },
     { positive: 'Case Handler Assigned', negative: 'For Assignment' },
-    { positive: 'Endorsed to OC',        negative: 'Under Review' },
+    { positive: 'Endorsed to OC', negative: 'Under Review' },
     { positive: 'Filed for Industrial Design', negative: 'For Filing' },
   ],
 };
@@ -221,8 +247,8 @@ function getStepState(idx: number, cur: number, blocked: boolean): StepState {
 }
 function StepNode({ state }: { state: StepState }) {
   if (state === 'accomplished') return <div className="w-9 h-9 rounded-full bg-[#8d1436] flex items-center justify-center flex-shrink-0 shadow-sm"><Check className="w-4 h-4 text-white stroke-[3]" /></div>;
-  if (state === 'ongoing')      return <div className="w-9 h-9 rounded-full border-2 border-[#8d1436] bg-white flex items-center justify-center flex-shrink-0 ring-4 ring-[#8d1436]/20"><div className="w-2.5 h-2.5 rounded-full bg-[#8d1436] animate-pulse" /></div>;
-  if (state === 'blocked')      return <div className="w-9 h-9 rounded-full border-2 border-amber-400 bg-amber-50 flex items-center justify-center flex-shrink-0 ring-4 ring-amber-200"><AlertTriangle className="w-4 h-4 text-amber-500" /></div>;
+  if (state === 'ongoing') return <div className="w-9 h-9 rounded-full border-2 border-[#8d1436] bg-white flex items-center justify-center flex-shrink-0 ring-4 ring-[#8d1436]/20"><div className="w-2.5 h-2.5 rounded-full bg-[#8d1436] animate-pulse" /></div>;
+  if (state === 'blocked') return <div className="w-9 h-9 rounded-full border-2 border-amber-400 bg-amber-50 flex items-center justify-center flex-shrink-0 ring-4 ring-amber-200"><AlertTriangle className="w-4 h-4 text-amber-500" /></div>;
   return <div className="w-9 h-9 rounded-full border-2 border-gray-200 bg-white flex items-center justify-center flex-shrink-0"><div className="w-2 h-2 rounded-full bg-gray-300" /></div>;
 }
 function CaseProgressBar({ app }: { app: Application }) {
@@ -253,11 +279,11 @@ function CaseProgressBar({ app }: { app: Application }) {
 // ── Prosecution stage tracker ─────────────────────────────────────────────────
 
 const PROS_STAGES: Record<ProsType, string[]> = {
-  patent:             ['Filed', 'Formality Examination', 'Substantive Examination', 'Granted'],
-  'utility-model':    ['Filed', 'Formality Examination', 'Registered'],
-  trademark:          ['Filed', 'Registrability Report', 'Registered'],
-  copyright:          ['Filed', 'Registered'],
-  'industrial-design':['Filed', 'Registrability Report', 'Registered'],
+  patent: ['Filed', 'Formality Examination', 'Substantive Examination', 'Granted'],
+  'utility-model': ['Filed', 'Formality Examination', 'Registered'],
+  trademark: ['Filed', 'Registrability Report', 'Registered'],
+  copyright: ['Filed', 'Registered'],
+  'industrial-design': ['Filed', 'Registrability Report', 'Registered'],
 };
 
 function ProsStageBar({ app }: { app: Application }) {
@@ -297,55 +323,20 @@ const IP_TYPE_BADGE: Record<string, string> = {
 
 // ── Mock data ─────────────────────────────────────────────────────────────────
 
-const mockApplications: Application[] = [
-  {
-    id: 'PRE-2026-012', title: 'Novel Bamboo Composite Board for Construction', ipType: 'Utility Model',
-    submittedDate: '2026-06-15', handler: 'Ana Reyes', stage: 'pre-protection',
-    description: 'A modular bamboo composite panel engineered for structural wall and flooring applications, offering a sustainable and cost-effective alternative to conventional building materials.',
-    college: 'College of Engineering and Agro-Industrial Technology', department: 'Agricultural Machinery Division',
-    fundingAgency: 'DOST-PCAARRD', contactEmail: 'applicant@up.edu.ph', currentStep: 2,
-    responseRequests: [{ id: 'rr1', message: 'Please provide the complete list of inventors and their respective contributions. Also attach the most recent laboratory test report confirming the material strength claims.', requestDate: '2026-07-08T10:00:00', status: 'active', thread: [{ id: 'rpl-1', author: 'applicant' as const, text: 'Dr. Liza Fernandez contributed the polymer base formula. Lab report is now attached to the folder.', date: '2026-07-09T08:30:00', attachmentName: 'lab_report_v3.pdf' }] }],
-  },
-  {
-    id: 'PRE-2026-008', title: 'Field Guide to Philippine Endemic Orchids', ipType: 'Copyright',
-    submittedDate: '2026-05-08', handler: 'Tristan Perez-Navarro', stage: 'pre-protection',
-    description: 'An illustrated field guide detailing 50 endemic orchid species found in the Philippine archipelago, covering identification keys, habitat descriptions, and conservation status.',
-    college: 'Museum of Natural History', department: 'Botanical Herbarium',
-    fundingAgency: 'CHED', contactEmail: 'applicant@up.edu.ph', currentStep: 2,
-    responseRequests: [
-      { id: 'rr2', message: 'Please confirm all copyright ownership of illustrations. Attach copyright assignment agreements.', requestDate: '2026-06-15T09:00:00', status: 'closed', thread: [{ id: 'rpl-2', author: 'applicant' as const, text: 'Attached are all signed copyright assignments from the illustrators.', date: '2026-06-16T14:00:00', attachmentName: 'copyright_assignments.pdf' }] },
-    ],
-  },
-  {
-    id: 'PRE-2026-015', title: 'Organic Soil Amendment from Sugarcane Bagasse', ipType: 'Patent',
-    submittedDate: '2026-07-01', handler: undefined, stage: 'pre-protection',
-    description: 'A novel soil conditioner formulated from fermented sugarcane bagasse enriched with beneficial microorganisms, designed to improve soil fertility and crop yield in acidic upland soils.',
-    college: 'College of Agriculture and Food Science', department: 'Institute of Crop Science',
-    publicDisclosureDate: '2026-06-18', publicDisclosureDesc: 'Presented at the 2026 PCARRD Annual Symposium.',
-    hasPublicDisclosure: 'yes',
-    inventors: [{ name: 'Juan dela Cruz', email: 'applicant@up.edu.ph', contribution: 'Lead Researcher', royaltyShare: 60 }, { name: 'Maria Santos', email: 'msantos@up.edu.ph', contribution: 'Co-Inventor', royaltyShare: 40 }],
-    fundingAgency: 'DA-BAR', contactEmail: 'applicant@up.edu.ph', currentStep: 0,
-  },
-  {
-    id: 'APP-2024-802', title: 'Smart Soil Moisture Sensor Array', ipType: 'Patent',
-    submittedDate: '2024-03-10', handler: 'Samuel Mendoza', stage: 'prosecution',
-    description: 'A wireless network of soil moisture sensors with machine-learning-based irrigation control for precision farming applications.',
-    college: 'College of Engineering and Agro-Industrial Technology', department: 'Dept. of Agricultural Engineering',
-    publicDisclosureDate: '2024-02-20',
-    fundingAgency: 'DOST-PCIEERD', contactEmail: 'applicant@up.edu.ph', applicationNo: '1-2024-498802', prosType: 'patent', currentProsStage: 2,
-  },
-  {
-    id: 'APP-2025-115', title: 'Makiling Brew Specialty Coffee', ipType: 'Trademark',
-    submittedDate: '2025-01-20', handler: 'Anna Maria Garcia', stage: 'prosecution',
-    description: 'Trademark for a specialty coffee blend sourced and processed from local beans within Mount Makiling.',
-    college: 'College of Forestry and Natural Resources', department: 'Institute of Renewable Natural Resources',
-    fundingAgency: 'DOST-FPRDI', contactEmail: 'applicant@up.edu.ph', applicationNo: '4-2025-100115', prosType: 'trademark', currentProsStage: 1,
-    responseRequests: [{ id: 'rr3', message: 'Please provide revised trademark specimens showing use in commerce.', requestDate: '2026-05-20T08:00:00', status: 'pending', thread: [] }],
-  },
-];
+const mockApplications: Application[] = [];
 
 function prefixResponseFile(fileName: string, threadId: string, caseId: string): string {
-  return `response_thread_${threadId}_${caseId}_${fileName}`;
+  return `thread#_${threadId}_case#_${caseId}_${fileName}`;
+}
+
+function getPasReportForApp(app: Application, reports: Record<string, ApplicantPASReport>): ApplicantPASReport | null {
+  if (reports[app.id] && reports[app.id].status === 'approved') return reports[app.id];
+  return null;
+}
+
+function isPasApproved(app: Application, reports: Record<string, ApplicantPASReport>): boolean {
+  if (app.ipType !== 'Patent' && app.ipType !== 'Utility Model') return false;
+  return reports[app.id]?.status === 'approved';
 }
 
 // ── Form definitions ──────────────────────────────────────────────────────────
@@ -556,17 +547,129 @@ function FileViewerModal({ name, url, onClose }: { name: string; url?: string; o
 export default function ApplicantMyApplications() {
   const location = useLocation();
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [apps, setApps] = useState<Application[]>([]);
+  const [loadingApps, setLoadingApps] = useState(true);
 
   useEffect(() => {
-    const hash = location.hash.slice(1);
-    if (!hash) return;
-    setHighlightId(hash);
-    const t1 = setTimeout(() => document.getElementById(hash)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
-    const t2 = setTimeout(() => setHighlightId(null), 3000);
-    return () => { clearTimeout(t1); clearTimeout(t2); };
-  }, [location.hash]);
+    // Clear any old mock data from local storage
+    try {
+      localStorage.removeItem('ipasa_applications');
+    } catch { }
 
-  const [apps, setApps] = useState(mockApplications);
+    async function loadRealApps() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) {
+          setApps([]);
+          return;
+        }
+        const { data } = await supabase
+          .from('ip_cases')
+          .select('*')
+          .eq('applicant_id', user.id)
+          .order('created_at', { ascending: false });
+
+        if (data && data.length > 0) {
+          const caseIds = data.map(c => c.id);
+
+          // Fetch handlers
+          const handlerIds = data.map(c => c.assigned_handler_id).filter(Boolean);
+          const handlerInfoMap: Record<string, { name: string; email: string; position: string }> = {};
+          if (handlerIds.length > 0) {
+            const { data: handlers } = await supabase.from('profiles').select('id, full_name, email, position').in('id', handlerIds);
+            handlers?.forEach(h => {
+              handlerInfoMap[h.id] = {
+                name: h.full_name || 'Assigned Case Handler',
+                email: h.email || 'ttbdo@up.edu.ph',
+                position: h.position || 'Senior Case Handler',
+              };
+            });
+          }
+
+          // Fetch disclosures
+          const { data: discRows } = await supabase.from('disclosures').select('*').in('case_id', caseIds);
+          const discMap: Record<string, any> = {};
+          discRows?.forEach(d => { discMap[d.case_id] = d; });
+
+          // Fetch progress
+          const { data: progRows } = await supabase.from('case_progress').select('*').in('case_id', caseIds);
+          const progMap: Record<string, number> = {};
+          progRows?.forEach(p => {
+            if (p.is_completed) {
+              progMap[p.case_id] = Math.max(progMap[p.case_id] || 0, p.step_index || 0);
+            }
+          });
+
+          // Fetch PAS reports
+          const { data: pasRows } = await supabase.from('pas_reports').select('*').in('case_id', caseIds);
+          const pasMap: Record<string, ApplicantPASReport> = {};
+          pasRows?.forEach(pr => {
+            const rep: ApplicantPASReport = {
+              status: pr.status || 'draft',
+              title: pr.content?.title || pr.university,
+              abstract: pr.abstract || pr.content?.abstract,
+              novelty: pr.novelty || pr.content?.novelty,
+              inventiveness: pr.inventiveness || pr.content?.inventiveness,
+              industrialApplicability: pr.industrial_applicability || pr.content?.industrialApplicability,
+              recommendation: pr.recommendation || pr.content?.recommendation,
+              researchers: pr.researchers || pr.content?.researchers,
+              conductedBy: pr.conducted_by || pr.content?.conductedBy,
+              reviewedBy: pr.reviewed_by || pr.content?.reviewedBy,
+              ipcEntries: pr.content?.ipcEntries || [],
+            };
+            pasMap[pr.case_id] = rep;
+            const matchedCase = data.find(c => c.id === pr.case_id);
+            if (matchedCase?.ttbdo_app_no) {
+              pasMap[matchedCase.ttbdo_app_no] = rep;
+            }
+          });
+          setPasReports(prev => ({ ...prev, ...pasMap }));
+
+          const live: Application[] = data.map(c => {
+            const disc = discMap[c.id];
+            const maxCompletedStep = progMap[c.id] || (c.assigned_handler_id ? 2 : 1);
+            const formData = disc?.form_data || {};
+            const hInfo = c.assigned_handler_id ? handlerInfoMap[c.assigned_handler_id] : null;
+            const isConverted = (c.title || '').toLowerCase().includes('converted') || (c.ip_type === 'Utility Model' && c.current_stage === 'Prosecution');
+            return {
+              id: c.ttbdo_app_no || c.id,
+              title: c.title,
+              ipType: c.ip_type as IPType,
+              submittedDate: c.created_at ? c.created_at.split('T')[0] : new Date().toISOString().split('T')[0],
+              stage: c.current_stage === 'Prosecution' ? 'prosecution' : 'pre-protection',
+              currentStep: c.current_stage === 'Prosecution' ? 6 : (maxCompletedStep || 1),
+              applicationNo: c.ipophl_app_no || undefined,
+              filedDate: c.ipophl_app_no ? (c.updated_at ? c.updated_at.split('T')[0] : c.created_at?.split('T')[0]) : undefined,
+              description: formData.description || c.title,
+              college: formData.college || 'University of the Philippines Los Baños',
+              department: formData.department || undefined,
+              fundingAgency: formData.fundingSource || 'University Funds',
+              contactEmail: user.email || 'applicant@up.edu.ph',
+              handler: hInfo ? hInfo.name : undefined,
+              handlerEmail: hInfo?.email,
+              handlerRole: hInfo?.position,
+              currentProsStage: c.current_stage === 'Prosecution' ? 1 : 0,
+              isConvertedToUm: isConverted,
+              inventors: formData.inventors || [],
+              hasPublicDisclosure: formData.hasPublicDisclosure,
+              publicDisclosureDate: formData.publicDisclosureDate,
+              publicDisclosureDesc: formData.publicDisclosureDesc,
+              responseRequests: [],
+            };
+          });
+          setApps(live);
+        } else {
+          setApps([]);
+        }
+      } catch (err) {
+        console.warn('Real apps load error:', err);
+        setApps([]);
+      } finally {
+        setLoadingApps(false);
+      }
+    }
+    loadRealApps();
+  }, []);
   const [search, setSearch] = useState('');
   const [filterStage, setFilterStage] = useState<StageFilter>('All');
   const [rrSidebarApp, setRrSidebarApp] = useState<Application | null>(null);
@@ -579,7 +682,7 @@ export default function ApplicantMyApplications() {
   const [expandedDetails, setExpandedDetails] = useState<Set<string>>(new Set());
   const [folderApp, setFolderApp] = useState<Application | null>(null);
   const [previewFormsApp, setPreviewFormsApp] = useState<Application | null>(null);
-  const [pasReports] = useState<Record<string, ApplicantPASReport>>(() => loadApplicantPasReports());
+  const [pasReports, setPasReports] = useState<Record<string, ApplicantPASReport>>(() => loadApplicantPasReports());
   const [viewPasApp, setViewPasApp] = useState<Application | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{ title: string; message: string; confirmLabel?: string; variant?: 'default' | 'danger' | 'warning'; onConfirm: () => void } | null>(null);
   const confirm = (title: string, message: string, onConfirm: () => void, opts?: { confirmLabel?: string; variant?: 'default' | 'danger' | 'warning' }) =>
@@ -685,8 +788,20 @@ export default function ApplicantMyApplications() {
         <p className="text-xs text-gray-400 mb-4">Showing {filtered.length} of {apps.length} applications</p>
 
         {filtered.length === 0 ? (
-          <div className="bg-white rounded-xl border border-gray-200 py-20 text-center shadow-sm">
-            <p className="text-gray-500 font-medium">No applications found.</p>
+          <div className="bg-white rounded-2xl border border-dashed border-gray-300 py-16 px-6 text-center shadow-sm">
+            <div className="w-12 h-12 rounded-full bg-[#fdf0f3] flex items-center justify-center mx-auto mb-3">
+              <FileText className="w-6 h-6 text-[#8d1436]" />
+            </div>
+            <h3 className="text-base font-bold text-gray-900 mb-1">No Applications Found</h3>
+            <p className="text-xs text-gray-500 max-w-sm mx-auto mb-5 leading-relaxed">
+              You haven't submitted any intellectual property disclosures yet. Click below to start your new disclosure.
+            </p>
+            <Link
+              to="/applicant/submit"
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#8d1436] text-white rounded-xl text-xs font-bold hover:bg-[#7a1130] transition-colors shadow-sm"
+            >
+              <Plus className="w-4 h-4" /> Submit New Disclosure
+            </Link>
           </div>
         ) : (
           <div className="space-y-5">
@@ -718,63 +833,43 @@ export default function ApplicantMyApplications() {
                     );
                   })()}
 
-                  {/* Card header */}
-                  <div className="bg-gradient-to-r from-[#fdf0f3] to-white px-8 py-6">
-                    <div className="flex items-start justify-between mb-5">
-                      <div className="flex-1">
-                        <div className="flex items-center gap-2 flex-wrap mb-1">
-                          {app.stage === 'prosecution' && app.applicationNo && (
-                            <span className="text-xs font-mono text-gray-600 font-semibold">{app.applicationNo}</span>
-                          )}
-                          <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${IP_TYPE_BADGE[app.ipType] ?? 'bg-gray-100 text-gray-700'}`}>{app.ipType}</span>
-                          <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${app.stage === 'pre-protection' ? 'bg-[#fdf0f3] text-[#8d1436] border border-[#e8b0b0]' : 'bg-blue-50 text-blue-700 border border-blue-200'}`}>
-                            {app.stage === 'pre-protection' ? 'Pre-Protection' : 'Prosecution'}
-                          </span>
-                        </div>
-                        <h3 className="text-xl font-semibold text-gray-900 mb-1">{app.title}</h3>
-                        <p className="text-sm text-gray-600 max-w-3xl">{app.description}</p>
-                      </div>
-                      <div className="text-right ml-8 flex-shrink-0">
-                        {app.handler ? (
-                          <>
-                            <p className="text-xs text-gray-500">Case Handler</p>
-                            <p className="text-sm font-semibold text-gray-900">{app.handler}</p>
-                          </>
-                        ) : (
-                          <>
-                            <p className="text-xs text-gray-500">Case Handler</p>
-                            <p className="text-sm font-medium text-yellow-600">Awaiting Assignment</p>
-                          </>
-                        )}
-                        <p className="text-xs text-gray-400 mt-1 flex items-center gap-1 justify-end">
-                          <Calendar className="w-3 h-3" />
-                          {new Date(app.submittedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Progress bar */}
-                    {app.stage === 'pre-protection' ? (
-                      <CaseProgressBar app={app} />
-                    ) : (
-                      <ProsStageBar app={app} />
-                    )}
-
-                    {/* "Being handled by TTBDO" message */}
-                    {app.stage === 'pre-protection' && (
-                      <div className="mt-4 flex items-center gap-2.5 px-4 py-2.5 bg-[#fdf0f3] border border-[#e8b0b0] rounded-lg text-sm text-[#8d1436]">
-                        <div className="w-1.5 h-1.5 rounded-full bg-[#8d1436] animate-pulse flex-shrink-0" />
-                        <span className="text-xs font-medium text-gray-700">Your application is currently being handled by TTBDO. You will be notified of any updates.</span>
-                      </div>
-                    )}
-                    {app.stage === 'prosecution' && (
-                      <div className="mt-4 flex items-center gap-2.5 px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-lg">
-                        <div className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse flex-shrink-0" />
-                        <span className="text-xs font-medium text-gray-700">Your application is currently being prosecuted at IPOPHL.</span>
-                        {app.prosStatus && <span className="ml-auto text-xs font-semibold text-blue-700">{app.prosStatus}</span>}
-                      </div>
-                    )}
-                  </div>
+                  {/* Unified Two-Phase Case Detail (FR-01 to FR-06) */}
+                  <UnifiedApplicantCaseDetail
+                    app={{
+                      id: app.id,
+                      title: app.title,
+                      description: app.description,
+                      ipType: app.ipType,
+                      stage: app.stage,
+                      applicationNo: app.applicationNo,
+                      ttbdoAppNo: app.id,
+                      submittedDate: app.submittedDate,
+                      filedDate: app.filedDate,
+                      publicDisclosureDate: app.publicDisclosureDate,
+                      college: app.college,
+                      department: app.department,
+                      fundingAgency: app.fundingAgency,
+                      contactEmail: app.contactEmail,
+                      primaryInventor: app.primaryInventor,
+                      secondaryInventors: app.secondaryInventors,
+                      handler: app.handler,
+                      handlerEmail: app.handlerEmail,
+                      handlerRole: app.handlerRole,
+                      currentStep: app.currentStep,
+                      blocked: app.blocked,
+                      blockedReason: app.blockedReason,
+                      currentProsStage: app.currentProsStage,
+                      prosStatus: app.prosStatus,
+                      isConvertedToUm: app.isConvertedToUm,
+                    }}
+                    isPasApproved={isPasApproved(app, pasReports)}
+                    isEditable={app.stage === 'pre-protection' && !app.handler}
+                    onOpenPAS={() => setViewPasApp(app)}
+                    onOpenFolder={() => setFolderApp(app)}
+                    onPreviewForms={() => setPreviewFormsApp(app)}
+                    onOpenThreads={() => setRrSidebarApp(app)}
+                    onEdit={() => openEdit(app)}
+                  />
 
                   {/* Collapsible details toggle */}
                   <div className="border-t border-gray-100">
@@ -786,31 +881,31 @@ export default function ApplicantMyApplications() {
                     </button>
                   </div>
                   {expandedDetails.has(app.id) && (
-                  <div className="px-8 py-4 border-t border-gray-100">
-                    <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Submission Details</h4>
-                    <div className="grid grid-cols-2 gap-x-8 gap-y-3">
-                      <div><p className="text-xs text-gray-400">College / Unit</p><p className="text-sm text-gray-900">{app.college}</p></div>
-                      {app.department && <div><p className="text-xs text-gray-400">Department / Institute</p><p className="text-sm text-gray-900">{app.department}</p></div>}
-                      <div><p className="text-xs text-gray-400">Date Submitted</p><p className="text-sm text-gray-900">{new Date(app.submittedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</p></div>
-                      <div><p className="text-xs text-gray-400">Public Disclosure Date</p><p className="text-sm text-gray-900">{app.publicDisclosureDate ? new Date(app.publicDisclosureDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : <span className="text-gray-400">N/A</span>}</p></div>
-                      <div><p className="text-xs text-gray-400">Funding Agency</p><p className="text-sm text-gray-900">{app.fundingAgency}</p></div>
-                      <div><p className="text-xs text-gray-400">Contact Email</p><p className="text-sm text-gray-900">{app.contactEmail}</p></div>
-                    </div>
-                    {app.description && (
-                      <div className="mt-4 pt-4 border-t border-gray-100">
-                        <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wide mb-1">Description</p>
-                        <p className="text-sm text-gray-700 leading-relaxed">{app.description}</p>
+                    <div className="px-8 py-4 border-t border-gray-100">
+                      <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Submission Details</h4>
+                      <div className="grid grid-cols-2 gap-x-8 gap-y-3">
+                        <div><p className="text-xs text-gray-400">College / Unit</p><p className="text-sm text-gray-900">{app.college}</p></div>
+                        {app.department && <div><p className="text-xs text-gray-400">Department / Institute</p><p className="text-sm text-gray-900">{app.department}</p></div>}
+                        <div><p className="text-xs text-gray-400">Date Submitted</p><p className="text-sm text-gray-900">{new Date(app.submittedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</p></div>
+                        <div><p className="text-xs text-gray-400">Public Disclosure Date</p><p className="text-sm text-gray-900">{app.publicDisclosureDate ? new Date(app.publicDisclosureDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : <span className="text-gray-400">N/A</span>}</p></div>
+                        <div><p className="text-xs text-gray-400">Funding Agency</p><p className="text-sm text-gray-900">{app.fundingAgency}</p></div>
+                        <div><p className="text-xs text-gray-400">Contact Email</p><p className="text-sm text-gray-900">{app.contactEmail}</p></div>
                       </div>
-                    )}
-                    {app.secondaryInventors?.length ? (
-                      <div className="mt-4 pt-4 border-t border-gray-100">
-                        <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wide mb-2">Secondary Inventors</p>
-                        <div className="flex flex-wrap gap-2">
-                          {app.secondaryInventors.map((n, i) => <span key={i} className="text-xs text-gray-700 bg-gray-100 px-2.5 py-1 rounded-full">{n}</span>)}
+                      {app.description && (
+                        <div className="mt-4 pt-4 border-t border-gray-100">
+                          <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wide mb-1">Description</p>
+                          <p className="text-sm text-gray-700 leading-relaxed">{app.description}</p>
                         </div>
-                      </div>
-                    ) : null}
-                  </div>
+                      )}
+                      {app.secondaryInventors?.length ? (
+                        <div className="mt-4 pt-4 border-t border-gray-100">
+                          <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wide mb-2">Secondary Inventors</p>
+                          <div className="flex flex-wrap gap-2">
+                            {app.secondaryInventors.map((n, i) => <span key={i} className="text-xs text-gray-700 bg-gray-100 px-2.5 py-1 rounded-full">{n}</span>)}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
                   )}
 
                   {/* Redownload prompt banner */}
@@ -844,7 +939,7 @@ export default function ApplicantMyApplications() {
                     </button>
 
                     {/* View PAS Report — visible after Prior Art Search step is approved */}
-                    {(app.ipType === 'Patent' || app.ipType === 'Utility Model') && pasReports[app.id]?.status === 'approved' && (
+                    {(app.ipType === 'Patent' || app.ipType === 'Utility Model') && isPasApproved(app, pasReports) && (
                       <button onClick={() => setViewPasApp(app)} className="flex items-center gap-1.5 px-3 py-2 bg-green-50 border border-green-300 text-green-700 rounded-lg hover:bg-green-100 transition-colors text-xs font-medium">
                         <ClipboardList className="w-3.5 h-3.5" /> View PAS Report
                       </button>
@@ -868,13 +963,12 @@ export default function ApplicantMyApplications() {
                     <button
                       onClick={() => setRrSidebarApp(app)}
                       disabled={(app.responseRequests ?? []).length === 0}
-                      className={`relative flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-medium transition-colors ${
-                        (app.responseRequests ?? []).length === 0
-                          ? 'bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed'
-                          : hasOpenRR
-                            ? 'bg-orange-50 border-orange-300 text-orange-700 hover:bg-orange-100'
-                            : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
-                      }`}
+                      className={`relative flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-medium transition-colors ${(app.responseRequests ?? []).length === 0
+                        ? 'bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed'
+                        : hasOpenRR
+                          ? 'bg-orange-50 border-orange-300 text-orange-700 hover:bg-orange-100'
+                          : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                        }`}
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
                       Response Threads
@@ -1038,13 +1132,13 @@ export default function ApplicantMyApplications() {
       )}
       {viewingFile && <FileViewerModal name={viewingFile.name} url={viewingFile.url} onClose={() => setViewingFile(null)} />}
       {previewFormsApp && <PreviewFormsModal app={previewFormsApp} onClose={() => setPreviewFormsApp(null)} />}
-      {viewPasApp && pasReports[viewPasApp.id] && <ApplicantPASModal report={pasReports[viewPasApp.id]} title={viewPasApp.title} onClose={() => setViewPasApp(null)} />}
+      {viewPasApp && <ApplicantPASModal report={getPasReportForApp(viewPasApp, pasReports)} title={viewPasApp.title} onClose={() => setViewPasApp(null)} />}
 
       <LinkFolderModal
         isOpen={!!folderApp}
         onClose={() => setFolderApp(null)}
         item={folderApp ? { id: folderApp.id, title: folderApp.title } : null}
-        onSave={() => {}}
+        onSave={() => { }}
       />
 
       {/* Edit application modal */}
@@ -1126,11 +1220,13 @@ export default function ApplicantMyApplications() {
                       </div>
                     </div>
                   ))}
-                  {(() => { const total = editInventors.reduce((s, i) => s + (i.royaltyShare || 0), 0); return (
-                    <div className={`flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold ${Math.abs(total - 100) < 0.01 ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'}`}>
-                      <span>Total Royalty</span><span>{total}% {Math.abs(total - 100) < 0.01 ? '✓' : '— must equal 100%'}</span>
-                    </div>
-                  ); })()}
+                  {(() => {
+                    const total = editInventors.reduce((s, i) => s + (i.royaltyShare || 0), 0); return (
+                      <div className={`flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold ${Math.abs(total - 100) < 0.01 ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'}`}>
+                        <span>Total Royalty</span><span>{total}% {Math.abs(total - 100) < 0.01 ? '✓' : '— must equal 100%'}</span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 

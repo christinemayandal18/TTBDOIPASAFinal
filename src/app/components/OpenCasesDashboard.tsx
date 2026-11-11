@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { supabase } from '../lib/supabase';
 import { FolderOpen, MessageSquare, AlertCircle, Clock, Send, X, CalendarClock, ChevronDown, ChevronUp, ChevronRight, Check, FileText, Users } from 'lucide-react';
 import AdminNav from './AdminNav';
 import { LinkFolderModal } from './modals/LinkFolderModal';
@@ -121,35 +122,9 @@ const HANDLERS: Handler[] = [
   { code: 'KME', name: 'K.M. Espiritu' },
 ];
 
-const HANDLER_WORKLOAD: Record<string, { type: string; count: number }[]> = {
-  'TPN': [{ type: 'Invention', count: 3 }, { type: 'Utility Model', count: 1 }],
-  'AMG': [{ type: 'Invention', count: 2 }, { type: 'Copyright', count: 2 }],
-  'SME': [{ type: 'Trademark', count: 4 }],
-  'NFC': [{ type: 'Invention', count: 1 }, { type: 'Industrial Design', count: 2 }],
-  'KME': [{ type: 'Copyright', count: 3 }, { type: 'Utility Model', count: 1 }],
-};
+const HANDLER_WORKLOAD: Record<string, { type: string; count: number }[]> = {};
 
-const HANDLER_ACTIVE_CASES: Record<string, { type: string; cases: string[] }[]> = {
-  'TPN': [
-    { type: 'Invention', cases: ['Smart Irrigation System for Rice Cultivation', 'Biocontrol Agent from Indigenous Plants', 'Photovoltaic Water Pump Optimization'] },
-    { type: 'Utility Model', cases: ['Modular Cassava Dehusking Machine'] },
-  ],
-  'AMG': [
-    { type: 'Invention', cases: ['Seismic Monitoring System for PHIVOLCS', 'AI-Based Soil Analysis Tool'] },
-    { type: 'Copyright', cases: ['UPLB Visual Identity System 2025', 'Philippine Endemic Species Atlas'] },
-  ],
-  'SME': [
-    { type: 'Trademark', cases: ['UPLB Agri-Tech Brand Mark', 'UPLB Bio-Research Logo', 'CAS Wordmark Design', 'CAFS Official Seal'] },
-  ],
-  'NFC': [
-    { type: 'Invention', cases: ['Low-Cost Water Quality Sensor for Rural Use'] },
-    { type: 'Industrial Design', cases: ['Ergonomic Farm Tool Handle Set', 'Portable Post-Harvest Processing Unit'] },
-  ],
-  'KME': [
-    { type: 'Copyright', cases: ['Educational Modules for Sustainable Agriculture', 'Field Guide to Philippine Endemic Orchids', 'Rural Extension Training Manual'] },
-    { type: 'Utility Model', cases: ['Solar-Powered Grain Dryer Frame'] },
-  ],
-};
+const HANDLER_ACTIVE_CASES: Record<string, { type: string; cases: string[] }[]> = {};
 
 function getCaseHandlerColor(h: string) {
   const map: Record<string, string> = {
@@ -189,129 +164,7 @@ interface OpenCase {
   disclosureDate?: string;
 }
 
-const mockOpenCases: OpenCase[] = [
-  {
-    id: '1', applicationNo: '1-2025-501234',
-    title: 'Smart Irrigation System for Rice Cultivation',
-    caseHandler: 'TPN', typeOfOfficeAction: 'Formality Examination Report',
-    fee: 'PHP 2,500', mailingDate: '2026-04-15', deadline: '2026-07-14',
-    status: 'Assigned', category: 'Invention',
-    prosecutionType: 'patent', prosecutionStep: 3,
-  },
-  {
-    id: '2', applicationNo: '4-2026-000123',
-    title: 'UPLB Visual Identity System',
-    caseHandler: 'AMG', typeOfOfficeAction: 'Notice of Allowance',
-    fee: 'PHP 1,200', mailingDate: '2026-04-20', deadline: '2026-07-08',
-    status: 'Submitted', category: 'Trademark',
-    prosecutionType: 'trademark', prosecutionStep: 5,
-  },
-  {
-    id: '3', applicationNo: '1-2025-501567',
-    title: 'Biocontrol Agent from Indigenous Plants',
-    caseHandler: 'TPN', typeOfOfficeAction: 'Subsequent Formality Examination Report',
-    fee: '-', mailingDate: '2026-03-10', deadline: '2026-07-10',
-    status: 'Extended', category: 'Invention',
-    prosecutionType: 'patent', prosecutionStep: 4,
-  },
-  {
-    id: '4', applicationNo: '4-2025-012456',
-    title: 'UPLB Official Seal',
-    caseHandler: 'SME', typeOfOfficeAction: 'Registrability Report',
-    fee: 'PHP 800', mailingDate: '2026-04-01', deadline: '2026-07-07',
-    status: 'Awaiting Inventor', category: 'Trademark',
-    prosecutionType: 'trademark', prosecutionStep: 3,
-    inventorRequest: {
-      message: 'Please provide additional documentation for the seal design elements as requested by IPOPHL.',
-      sentAt: '2026-06-30', responseDeadline: '2026-07-07', responded: false,
-    }
-  },
-  {
-    id: '5', applicationNo: '1-2024-500987',
-    title: 'Coconut Waste-Based Biocomposite',
-    caseHandler: 'NFC', typeOfOfficeAction: 'Notice of Publication',
-    fee: '-', mailingDate: '2026-02-15', deadline: '2026-04-01',
-    status: 'Closed', category: 'Invention',
-    prosecutionType: 'utility-model', prosecutionStep: 5,
-  },
-  {
-    id: '6', applicationNo: '4-2026-000456',
-    title: 'CALABARZON Development Logo',
-    caseHandler: 'AMG', typeOfOfficeAction: 'Issuance of Certificate',
-    fee: 'PHP 1,500', mailingDate: '2026-04-25', deadline: '2026-07-12',
-    status: 'For Pickup', category: 'Trademark',
-    prosecutionType: 'trademark', prosecutionStep: 6,
-  },
-  {
-    id: '7', applicationNo: '1-2025-502345',
-    title: 'Automated Plant Disease Detection System',
-    caseHandler: 'TPN', typeOfOfficeAction: 'Substantive Examination Report',
-    fee: 'PHP 3,200', mailingDate: '2026-03-28', deadline: '2026-07-27',
-    status: 'Assigned', category: 'Invention',
-    prosecutionType: 'patent', prosecutionStep: 7,
-  },
-  {
-    id: '8', applicationNo: 'CR-2026-001234',
-    title: 'Educational Modules for Sustainable Agriculture',
-    caseHandler: 'KME', typeOfOfficeAction: 'Claim Stub Issued',
-    fee: 'PHP 500', mailingDate: '2026-05-10', deadline: '2026-07-09',
-    status: 'Assigned', category: 'Copyright',
-    prosecutionType: 'copyright', prosecutionStep: 2,
-  },
-  {
-    id: '9', applicationNo: 'CR-2026-001567',
-    title: 'ForCarbon: Software for Estimating Forest Carbon Stock',
-    caseHandler: 'SME', typeOfOfficeAction: 'Issuance of Certificate',
-    fee: '-', mailingDate: '2026-04-18', deadline: '2026-07-07',
-    status: 'For Pickup', category: 'Copyright',
-    prosecutionType: 'copyright', prosecutionStep: 3,
-  },
-  {
-    id: '10', applicationNo: 'CR-2025-009876',
-    title: 'Field Guide to Philippine Endemic Orchids',
-    caseHandler: 'NFC', typeOfOfficeAction: 'Claim Stub Issued',
-    fee: 'PHP 500', mailingDate: '2026-06-01', deadline: '2026-07-08',
-    status: 'Awaiting Inventor', category: 'Copyright',
-    prosecutionType: 'copyright', prosecutionStep: 2,
-    inventorRequest: {
-      message: 'Please submit the signed copyright declaration form and deposit copies of the work as required.',
-      sentAt: '2026-07-01', responseDeadline: '2026-07-08', responded: false,
-    }
-  },
-  {
-    id: '11', applicationNo: '1-2026-503100',
-    title: 'AI-Assisted Crop Disease Classifier',
-    caseHandler: '', typeOfOfficeAction: 'Formality Examination Report',
-    fee: 'PHP 2,500', mailingDate: '2026-09-01', deadline: '2026-11-30',
-    status: 'Assigned', category: 'Invention',
-    prosecutionType: 'patent', prosecutionStep: 3,
-    description: 'A convolutional neural network model trained on Philippine crop disease imagery to classify bacterial, fungal, and viral infections in rice and maize with field-deployable inference on low-cost edge devices.',
-    fundingSource: 'DOST-PCAARRD Competitive Research Grant',
-    inventors: [
-      { name: 'Dr. Liza Arceo', share: 50 },
-      { name: 'Engr. Mark Santos', share: 30 },
-      { name: 'Ms. Joy Reyes', share: 20 },
-    ],
-    initialPublicDisclosure: 'Yes — Presented at ISAAA-ASEAN Conference, March 2026',
-    disclosureDate: '2026-03-15',
-  },
-  {
-    id: '12', applicationNo: '4-2026-001800',
-    title: 'UPLB College of Veterinary Medicine Brand Mark',
-    caseHandler: '', typeOfOfficeAction: 'Registrability Report',
-    fee: 'PHP 800', mailingDate: '2026-09-10', deadline: '2026-12-09',
-    status: 'Assigned', category: 'Trademark',
-    prosecutionType: 'trademark', prosecutionStep: 3,
-    description: 'Official wordmark and seal design for the UPLB College of Veterinary Medicine adopted for use across official communications, signage, and academic materials.',
-    fundingSource: 'University Funds (CVM Office)',
-    inventors: [
-      { name: 'Prof. Anna Castillo', share: 60 },
-      { name: 'Mr. Ramon Lim', share: 40 },
-    ],
-    initialPublicDisclosure: 'No — Internal use only prior to filing',
-    disclosureDate: '2026-08-20',
-  },
-];
+const mockOpenCases: OpenCase[] = [];
 
 // ─── Deadline helpers ─────────────────────────────────────────────────────────
 
@@ -764,7 +617,43 @@ function AssignHandlerModal({
 
 export default function OpenCasesDashboard() {
   const [activeTab, setActiveTab] = useState<'Trademark' | 'Invention' | 'Copyright' | 'Unassigned'>('Invention');
-  const [cases, setCases] = useState(mockOpenCases);
+  const [cases, setCases] = useState<OpenCase[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function fetchOpenCases() {
+      try {
+        const { data } = await supabase.from('ip_cases').select('*').neq('status', 'Completed').order('created_at', { ascending: false });
+        if (data && data.length > 0) {
+          const mapped: OpenCase[] = data.map((row) => {
+            const cat = row.ip_type === 'Trademark' ? 'Trademark' : row.ip_type === 'Copyright' ? 'Copyright' : 'Invention';
+            return {
+              id: row.id,
+              applicationNo: row.ttbdo_app_no || row.ipophl_app_no || row.id.slice(0, 8),
+              title: row.title,
+              caseHandler: row.assigned_handler_id ? 'Assigned' : 'Unassigned',
+              typeOfOfficeAction: 'Formality Examination Report',
+              fee: '—',
+              mailingDate: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
+              deadline: row.due_date || '2026-12-31',
+              status: (row.assigned_handler_id ? 'Assigned' : 'Submitted') as any,
+              category: cat as any,
+              prosecutionType: (row.ip_type.toLowerCase().includes('model') ? 'utility-model' : row.ip_type.toLowerCase().includes('trademark') ? 'trademark' : 'patent') as any,
+              prosecutionStep: row.current_stage === 'Prosecution' ? 1 : 0,
+            };
+          });
+          setCases(mapped);
+        } else {
+          setCases([]);
+        }
+      } catch (err) {
+        console.warn('Open cases load notice:', err);
+      } finally {
+        setLoading(false);
+      }
+    }
+    fetchOpenCases();
+  }, []);
   const [selectedFolderApp, setSelectedFolderApp] = useState<OpenCase | null>(null);
   const [selectedRemarksApp, setSelectedRemarksApp] = useState<OpenCase | null>(null);
   const [requestResponseCase, setRequestResponseCase] = useState<OpenCase | null>(null);

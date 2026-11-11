@@ -22,7 +22,9 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "types": [
-      "node"
+      "node",
+      "react",
+      "react-dom"
     ],
     "strict": true,
     "noFallthroughCasesInSwitch": true

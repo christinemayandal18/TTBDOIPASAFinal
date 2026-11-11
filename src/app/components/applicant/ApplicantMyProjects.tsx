@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
+import { supabase } from '../../lib/supabase';
 import { BarChart2, MessageSquare, Send, X, Paperclip, ChevronRight, Bell, CheckCircle } from 'lucide-react';
 import ApplicantNav from './ApplicantNav';
 
@@ -10,15 +11,7 @@ interface Project {
   handler: string; responseRequests?: ResponseRequest[];
 }
 
-const mockProjects: Project[] = [
-  {
-    id: 'PRE-2026-012', title: 'Novel Bamboo Composite Board for Construction', ipType: 'Utility Model', progress: 33, stage: 'Under Evaluation', handler: 'Ana Reyes',
-    responseRequests: [{ id: 'rr1', message: 'Please provide the complete list of inventors and their respective contributions to the invention. Also attach the most recent laboratory test report confirming the material strength claims.', requestDate: '2026-07-08T10:00:00', status: 'pending', thread: [] }],
-  },
-  { id: 'PRE-2026-008', title: 'Field Guide to Philippine Endemic Orchids', ipType: 'Copyright', progress: 50, stage: 'Under Review', handler: 'Tristan Perez-Navarro' },
-  { id: 'PRE-2025-038', title: 'Training Manual on Organic Composting', ipType: 'Copyright', progress: 75, stage: 'Endorsed to OC', handler: 'Maria Santos' },
-  { id: 'PRE-2025-044', title: 'Low-Cost Water Quality Testing Kit', ipType: 'Utility Model', progress: 100, stage: 'Filed', handler: 'Samuel Mendoza' },
-];
+const mockProjects: Project[] = [];
 
 const IP_TYPE_BADGE: Record<string, string> = {
   Patent: 'bg-blue-100 text-blue-800', 'Utility Model': 'bg-purple-100 text-purple-800',
@@ -131,7 +124,40 @@ function ReplyModal({ project, rr, onClose, onSubmit }: { project: Project; rr: 
 }
 
 export default function ApplicantMyProjects() {
-  const [projects, setProjects] = useState(mockProjects);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function loadProjects() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        let query = supabase.from('ip_cases').select('*').order('created_at', { ascending: false });
+        if (user) {
+          query = query.eq('applicant_id', user.id);
+        }
+        const { data } = await query;
+        if (data && data.length > 0) {
+          const mapped: Project[] = data.map((c) => ({
+            id: c.ttbdo_app_no || c.id,
+            title: c.title,
+            ipType: c.ip_type,
+            progress: c.current_stage === 'Prosecution' ? 60 : 30,
+            stage: c.current_stage || 'Pre-Protection',
+            handler: c.assigned_handler_id ? 'Assigned Handler' : 'Awaiting Assignment',
+            responseRequests: [],
+          }));
+          setProjects(mapped);
+        } else {
+          setProjects([]);
+        }
+      } catch (err) {
+        console.warn('Projects load notice:', err);
+      } finally {
+        setLoading(false);
+      }
+    }
+    loadProjects();
+  }, []);
   const [replyTarget, setReplyTarget] = useState<{ project: Project; rr: ResponseRequest } | null>(null);
 
   const handleSubmitReply = (projectId: string, rrId: string, text: string, attachmentName?: string) => {

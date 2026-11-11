@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { Menu, Home, FileText, PlusCircle, BookOpen, MoreVertical, Settings, LogOut, HelpCircle } from 'lucide-react';
 import NotificationBell from '../NotificationBell';
+import { supabase } from '../../lib/supabase';
 import uplbLogo from '@/imports/image-1.png';
 import ttbdoLogo from '@/imports/TTBDO-logo-scaled.png';
 
@@ -52,7 +53,31 @@ export default function ApplicantNav() {
     catch {}
   }, [open]);
 
-  const appName = (() => { try { return localStorage.getItem('app_name') || 'Applicant'; } catch { return 'Applicant'; } })();
+  const [appName, setAppName] = useState<string>(() => {
+    try { return localStorage.getItem('app_name') || 'Applicant'; }
+    catch { return 'Applicant'; }
+  });
+
+  useEffect(() => {
+    async function loadApplicantProfile() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          const { data: prof } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
+          if (prof) {
+            const name = prof.full_name || `${prof.first_name || ''} ${prof.last_name || ''}`.trim() || user.email?.split('@')[0] || 'Applicant';
+            setAppName(name);
+            try {
+              localStorage.setItem('app_name', name);
+              localStorage.setItem('app_email', user.email || '');
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+    loadApplicantProfile();
+  }, []);
+
   const initials = appName.split(' ').map((n: string) => n[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'AP';
 
   return (
