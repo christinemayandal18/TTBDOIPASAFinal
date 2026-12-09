@@ -1,5 +1,21 @@
 import { supabase } from '../../lib/supabase';
-import React, { useState, useEffect } from 'react';
+import { fetchSystemCaseHandlers, fetchHandlerNameMap } from '../../lib/handlers';
+import {
+  fetchResponseThreadsForCases,
+  fetchRemarksForCases,
+  createCaseRemark,
+  replyToCaseRemark,
+  markCaseRemarkRead,
+  markCaseRemarkResolved,
+} from '../../lib/caseCommunications';
+import {
+  fetchApplicantProfileMap,
+  resolveConsistentCaseDetails,
+  persistCaseFolderLink,
+  persistCaseDeadline,
+} from '../../lib/caseDetails';
+import { CaseHandlerBadge } from '../shared/CaseHandlerBadge';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { FolderOpen, MessageSquare, Check, AlertTriangle, Search, Filter, CalendarClock, ArrowRightLeft, Bell, LayoutGrid, LayoutList, ChevronDown, ChevronUp, X, Send, Info, Eye, Paperclip, ClipboardList, CheckCircle2, Download } from 'lucide-react';
 import AdminNav from './AdminNav';
@@ -67,8 +83,9 @@ interface AttachedFile { name: string; size: number; uploadedAt: string; folder:
 export type PreProtectionIPType = 'Patent' | 'Utility Model' | 'Industrial Design' | 'Trademark' | 'Copyright';
 
 export interface PreProtectionCase {
-  id: string; title: string; description: string;
+  id: string; dbId?: string; title: string; description: string;
   ipType: PreProtectionIPType; caseHandler: string;
+  caseHandlerEmail?: string; caseHandlerRole?: string;
   dateDisclosed: string; inventorName: string; college: string;
   department: string; fundingAgency: string; contactEmail: string;
   firstPublicDisclosureDate?: string;
@@ -82,7 +99,6 @@ export interface PreProtectionCase {
   royaltySharingNote?: string;
 }
 
-const ALL_HANDLERS = ['Ana Reyes', 'Nathan Felipe Cruz', 'Samuel Mendoza', 'Maria Santos', 'Katrina Mercado', 'Anna Maria Garcia', 'Carlos Mendoza', 'Tristan Perez-Navarro'];
 const IP_TYPE_OPTIONS: PreProtectionIPType[] = ['Patent', 'Utility Model', 'Industrial Design', 'Trademark', 'Copyright'];
 
 const mockCases: PreProtectionCase[] = [];
@@ -224,45 +240,134 @@ function FileViewerModal({ name, url, onClose }: { name: string; url?: string; o
 
 export default function PreProtectionDashboard() {
   const [cases, setCases] = useState<PreProtectionCase[]>([]);
+  const [systemHandlers, setSystemHandlers] = useState<string[]>([]);
   const [loadingCases, setLoadingCases] = useState(true);
 
-  useEffect(() => {
-    async function loadPreProtection() {
-      try {
-        const { data } = await supabase
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+
+  const loadPreProtection = useCallback(async () => {
+    try {
+      const [handlerList, casesRes] = await Promise.all([
+        fetchSystemCaseHandlers(),
+        supabase
           .from('ip_cases')
           .select('*')
           .eq('current_stage', 'Pre-Protection')
-          .order('created_at', { ascending: false });
+          .not('assigned_handler_id', 'is', null)
+          .order('created_at', { ascending: false }),
+      ]);
 
-        if (data && data.length > 0) {
-          const mapped: PreProtectionCase[] = data.map((row) => ({
-            id: row.ttbdo_app_no || row.id,
-            title: row.title,
-            description: row.title,
-            ipType: (row.ip_type || 'Patent') as any,
-            caseHandler: row.assigned_handler_id ? 'Assigned Handler' : 'Unassigned',
-            dateDisclosed: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
-            inventorName: 'UPLB Researcher',
-            college: 'College of Agriculture and Food Science',
-            department: 'Institute of Crop Science',
-            fundingAgency: 'DOST-PCAARRD',
-            contactEmail: 'researcher@up.edu.ph',
-            currentStep: 1,
-            deadline: row.due_date || '2026-12-31',
-          }));
-          setCases(mapped);
-        } else {
-          setCases([]);
-        }
-      } catch (err) {
-        console.warn('Pre-protection cases load notice:', err);
-      } finally {
-        setLoadingCases(false);
+      setSystemHandlers(handlerList.map(h => h.name));
+
+      const rawRows = (casesRes.data || []).filter(
+        r => Boolean(r.assigned_handler_id && String(r.assigned_handler_id).trim() !== '')
+      );
+      if (rawRows.length > 0) {
+        const caseIds = rawRows.map(r => r.id);
+        const handlerIds = rawRows.map(r => r.assigned_handler_id).filter(Boolean);
+        const applicantIds = rawRows.map(r => r.applicant_id).filter(Boolean);
+        const [handlerMap, applicantMap, discRes, progRes, pasRes, remarksMap, threadsMap] = await Promise.all([
+          fetchHandlerNameMap(handlerIds),
+          fetchApplicantProfileMap(applicantIds),
+          supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds),
+          supabase.from('case_progress').select('case_id, step_index, is_completed').in('case_id', caseIds),
+          supabase.from('pas_reports').select('*').in('case_id', caseIds),
+          fetchRemarksForCases(caseIds),
+          fetchResponseThreadsForCases(caseIds),
+        ]);
+
+        const discMap: Record<string, any> = {};
+        (discRes.data || []).forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+        const progMap: Record<string, number> = {};
+        (progRes.data || []).forEach(p => {
+          if (p.is_completed) progMap[p.case_id] = Math.max(progMap[p.case_id] || 0, p.step_index || 0);
+        });
+
+        const livePasMap: Record<string, AdminPASReport> = {};
+        (pasRes.data || []).forEach(pr => {
+          const matched = rawRows.find(r => r.id === pr.case_id);
+          const reportObj: AdminPASReport = {
+            ...(pr.content || {}),
+            status: pr.status || 'draft',
+            university: pr.university || pr.content?.university,
+            researchers: pr.researchers || pr.content?.researchers,
+            abstract: pr.abstract || pr.content?.abstract,
+            novelty: pr.novelty || pr.content?.novelty,
+            inventiveness: pr.inventiveness || pr.content?.inventiveness,
+            industrialApplicability: pr.industrial_applicability || pr.content?.industrialApplicability,
+            recommendation: pr.recommendation || pr.content?.recommendation,
+            conductedDate: pr.conducted_date || pr.content?.conductedDate,
+            reviewedDate: pr.reviewed_date || pr.content?.reviewedDate,
+          };
+          if (matched) {
+            livePasMap[matched.ttbdo_app_no || matched.id] = reportObj;
+          }
+        });
+        setPasReports(prev => ({ ...prev, ...livePasMap }));
+
+        // Only show cases that are genuinely assigned to an active system case handler
+        const mapped: PreProtectionCase[] = rawRows
+          .filter(row => Boolean(row.assigned_handler_id && handlerMap[row.assigned_handler_id]))
+          .map((row) => {
+            const fd = discMap[row.id] || {};
+            const details = resolveConsistentCaseDetails(row, fd, row.applicant_id ? applicantMap[row.applicant_id] : null);
+            const hInfo = handlerMap[row.assigned_handler_id];
+            return {
+              id: row.ttbdo_app_no || row.id,
+              dbId: row.id,
+              title: row.title,
+              description: details.description,
+              ipType: (row.ip_type || 'Patent') as any,
+              caseHandler: hInfo.name,
+              caseHandlerEmail: hInfo.email,
+              caseHandlerRole: hInfo.position,
+              dateDisclosed: details.dateDisclosed,
+              firstPublicDisclosureDate: details.publicDisclosureDate,
+              inventorName: details.inventorName,
+              college: details.college,
+              department: details.department,
+              fundingAgency: details.fundingAgency,
+              contactEmail: details.contactEmail,
+              currentStep: progMap[row.id] || 2,
+              deadline: row.due_date || undefined,
+              folderLink: details.folderLink,
+              secondaryInventors: details.secondaryInventors,
+              unifiedRemarks: remarksMap[row.id] || [],
+              responseRequests: threadsMap[row.id] || [],
+            };
+          });
+        setCases(mapped);
+        setRemarksCase(prev => (prev ? mapped.find(c => c.id === prev.id) ?? prev : null));
+        setResponseCase(prev => (prev ? mapped.find(c => c.id === prev.id) ?? prev : null));
+      } else {
+        setCases([]);
       }
+    } catch (err) {
+      console.warn('Pre-protection cases load notice:', err);
+    } finally {
+      setLoadingCases(false);
     }
-    loadPreProtection();
   }, []);
+
+  useEffect(() => {
+    loadPreProtection();
+    const onFocus = () => { loadPreProtection(); };
+    window.addEventListener('focus', onFocus);
+    const channel = supabase
+      .channel('admin_pre_protection_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ip_cases' }, () => { loadPreProtection(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_remarks' }, () => { loadPreProtection(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_threads' }, () => { loadPreProtection(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pas_reports' }, () => { loadPreProtection(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_progress' }, () => { loadPreProtection(); })
+      .subscribe();
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      supabase.removeChannel(channel);
+    };
+  }, [loadPreProtection, location.key]);
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('All');
   const [filterProgress, setFilterProgress] = useState<'All' | 'Ongoing' | 'Completed'>('All');
@@ -282,24 +387,26 @@ export default function PreProtectionDashboard() {
   const confirm = (title: string, message: string, onConfirm: () => void, opts?: { confirmLabel?: string; variant?: 'default' | 'danger' | 'warning' }) =>
     setConfirmDialog({ title, message, onConfirm, ...opts });
   const handleApprovePAS = async (caseId: string) => {
-    const current = loadAdminPasReports();
-    const updated = { ...current, [caseId]: { ...(current[caseId] || {}), status: 'approved' as const } };
-    saveAdminPasReports(updated);
-    setPasReports(updated);
+    const targetCase = cases.find(c => c.id === caseId);
+    const updatedReport = { ...(pasReports[caseId] || {}), status: 'approved' as const };
+    const nextMap = { ...pasReports, [caseId]: updatedReport };
+    saveAdminPasReports(nextMap);
+    setPasReports(nextMap);
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      await supabase.from('pas_reports').update({
-        status: 'approved',
-        approved_by: user?.id || null,
-        reviewed_by: user?.id || null,
-        reviewed_date: new Date().toISOString().split('T')[0],
-      }).or(`case_id.eq.${caseId},id.eq.${caseId}`);
+      if (targetCase?.dbId) {
+        await supabase.from('pas_reports').update({
+          status: 'approved',
+          approved_by: user?.id || null,
+          reviewed_by: user?.id || null,
+          reviewed_date: new Date().toISOString().split('T')[0],
+          updated_at: new Date().toISOString(),
+        }).eq('case_id', targetCase.dbId);
+      }
     } catch {}
   };
   const [responseCase, setResponseCase] = useState<PreProtectionCase | null>(null);
   const [viewingFile, setViewingFile] = useState<{ name: string; url?: string } | null>(null);
-  const location = useLocation();
-  const [searchParams] = useSearchParams();
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [filterHandler, setFilterHandler] = useState(() => searchParams.get('handler') ?? 'All');
 
@@ -325,29 +432,59 @@ export default function PreProtectionDashboard() {
   });
 
   const update = (id: string, patch: Partial<PreProtectionCase>) => setCases(prev => prev.map(c => c.id === id ? { ...c, ...patch } : c));
-  const handleSaveFolder = (id: string, link: string) => update(id, { folderLink: link });
+  const handleSaveFolder = (id: string, link: string) => {
+    update(id, { folderLink: link });
+    const target = cases.find(c => c.id === id);
+    if (target?.dbId) persistCaseFolderLink(target.dbId, link);
+  };
   const handleAttachFiles = (id: string, files: AttachedFile[]) => update(id, { attachedFiles: files });
-  const handleAddRemark = (id: string, remark: UnifiedRemark) => {
-    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), remark] } : c));
-    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), remark] } : null);
+  const handleAddRemark = async (id: string, remark: UnifiedRemark) => {
+    const target = cases.find(c => c.id === id);
+    const saved = target?.dbId
+      ? await createCaseRemark(target.dbId, 'admin', remark.text, remark.attachmentName)
+      : null;
+    const finalRemark = saved ? { ...saved, fileUrl: remark.fileUrl } : remark;
+    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), finalRemark] } : c));
+    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), finalRemark] } : null);
   };
   const handleMarkResolved = (id: string, remarkId: string) => {
-    const patch = (c: PreProtectionCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true } : r) });
+    markCaseRemarkResolved(remarkId);
+    const patch = (c: PreProtectionCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
   const handleMarkRead = (id: string, remarkId: string) => {
+    markCaseRemarkRead(remarkId);
     const patch = (c: PreProtectionCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
-  const handleAddReply = (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
-    const patch = (c: PreProtectionCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), reply] } : r) });
+  const handleAddReply = async (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
+    const target = cases.find(c => c.id === id);
+    const saved = target?.dbId
+      ? await replyToCaseRemark(target.dbId, remarkId, 'admin', reply.text, reply.attachmentName)
+      : null;
+    const finalReply = saved ? { ...saved, fileUrl: reply.fileUrl } : reply;
+    const patch = (c: PreProtectionCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), finalReply] } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
-  const handleSaveDeadline = (id: string, newDate: string) => update(id, { deadline: newDate, extensionRequested: false });
-  const handleTransfer = (id: string, newHandler: string) => update(id, { caseHandler: newHandler });
+  const handleSaveDeadline = (id: string, newDate: string) => {
+    update(id, { deadline: newDate, extensionRequested: false });
+    const target = cases.find(c => c.id === id);
+    if (target?.dbId) persistCaseDeadline(target.dbId, newDate);
+  };
+  const handleTransfer = async (id: string, newHandler: string, _reason?: string, newHandlerId?: string) => {
+    update(id, { caseHandler: newHandler });
+    if (newHandlerId) {
+      try {
+        await supabase
+          .from('ip_cases')
+          .update({ assigned_handler_id: newHandlerId, updated_at: new Date().toISOString() })
+          .or(`ttbdo_app_no.eq.${id},id.eq.${id}`);
+      } catch {}
+    }
+  };
 
   const typeCounts = IP_TYPE_OPTIONS.reduce((acc, t) => { acc[t] = cases.filter(c => c.ipType === t).length; return acc; }, {} as Record<string, number>);
   const hasUnresolvedHandlerRemarks = (c: PreProtectionCase) => (c.unifiedRemarks ?? []).some(r => !r.resolved && r.role === 'handler');
@@ -391,7 +528,7 @@ export default function PreProtectionDashboard() {
               </select>
               <select value={filterHandler} onChange={e => setFilterHandler(e.target.value)} className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm">
                 <option value="All">All Case Handlers</option>
-                {ALL_HANDLERS.map(h => <option key={h} value={h}>{h}</option>)}
+                {systemHandlers.map(h => <option key={h} value={h}>{h}</option>)}
               </select>
               <select value={filterProgress} onChange={e => setFilterProgress(e.target.value as 'All' | 'Ongoing' | 'Completed')} className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm">
                 <option value="All">All Progress</option>
@@ -523,9 +660,8 @@ export default function PreProtectionDashboard() {
               const pendingRR = hasPending ? (case_.responseRequests ?? []).find(r => r.status === 'pending') : null;
               const pasReport = pasReports[case_.id];
               const isPASType = (case_.ipType === 'Patent' || case_.ipType === 'Utility Model' || case_.ipType === 'Industrial Design');
-              const isPASStep = isPASType && case_.currentStep === 2;
-              const pasPending = isPASStep && pasReport?.status === 'pending_approval';
-              const pasApproved = isPASStep && pasReport?.status === 'approved';
+              const pasPending = isPASType && pasReport?.status === 'pending_approval';
+              const pasApproved = isPASType && pasReport?.status === 'approved';
               const hasPASReport = isPASType && !!pasReport;
               return (
                 <div key={case_.id} id={case_.id} className={`bg-white rounded-xl shadow-sm border overflow-hidden transition-all duration-300 ${highlightId === case_.id ? 'border-[#8d1436] ring-2 ring-[#8d1436]/25 shadow-lg' : 'border-gray-200'}`}>
@@ -536,22 +672,26 @@ export default function PreProtectionDashboard() {
                       <p className="text-xs text-sky-900">Case handler was recently reassigned. <span className="font-semibold">Previous handler: {case_.transferredFrom}.</span> Verify handover is complete.</p>
                     </div>
                   )}
-                  {/* PAS Report pending approval banner */}
+                  {/* PAS Report pending approval note banner */}
                   {pasPending && (
                     <div className="bg-blue-50 border-b border-blue-200 px-8 py-3 flex items-center gap-2.5">
                       <ClipboardList className="w-4 h-4 text-blue-600 flex-shrink-0" />
-                      <p className="text-xs text-blue-900 flex-1 font-medium">PAS Report submitted by case handler and <span className="font-bold">awaiting Admin approval</span> before the step can be completed.</p>
-                      <button onClick={() => { refreshPasReports(); setViewPasCase(case_); }} className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1 text-xs font-semibold bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">
-                        <Eye className="w-3 h-3" /> Review & Approve
+                      <p className="text-xs text-blue-900 flex-1 font-medium">
+                        <span className="font-bold">PAS For Approval:</span> Prior Art Search report submitted by {case_.caseHandler} and awaiting Admin/OIC review and approval.
+                      </p>
+                      <button onClick={() => setViewPasCase(case_)} className="case-card-btn flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600 text-white rounded-lg hover:bg-blue-700">
+                        <Eye className="w-3 h-3" /> Review &amp; Approve
                       </button>
                     </div>
                   )}
-                  {/* PAS Report approved banner */}
+                  {/* PAS Report approved note banner */}
                   {pasApproved && (
                     <div className="bg-green-50 border-b border-green-200 px-8 py-2.5 flex items-center gap-2.5">
                       <CheckCircle2 className="w-4 h-4 text-green-600 flex-shrink-0" />
-                      <p className="text-xs text-green-900 font-medium flex-1">PAS Report has been approved. Case handler may now complete this step.</p>
-                      <button onClick={() => { refreshPasReports(); setViewPasCase(case_); }} className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-green-700 bg-green-100 border border-green-300 rounded-lg hover:bg-green-200 transition-colors">
+                      <p className="text-xs text-green-900 font-medium flex-1">
+                        <span className="font-bold">PAS Approved:</span> Prior Art Search report has been approved. Case handler has been notified to proceed.
+                      </p>
+                      <button onClick={() => setViewPasCase(case_)} className="case-card-btn flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-green-700 bg-green-100 border border-green-300 rounded-lg hover:bg-green-200">
                         <ClipboardList className="w-3 h-3" /> View Report
                       </button>
                     </div>
@@ -603,10 +743,12 @@ export default function PreProtectionDashboard() {
                           <p className="text-xs text-gray-500">+ {case_.secondaryInventors.join(', ')}</p>
                         )}
                       </div>
-                      <div className="text-right ml-8 flex-shrink-0">
-                        <p className="text-xs text-gray-500">Case Handler</p>
-                        <p className="text-sm font-semibold text-gray-900">{case_.caseHandler}</p>
-                      </div>
+                      <CaseHandlerBadge
+                        name={case_.caseHandler}
+                        email={case_.caseHandlerEmail}
+                        role={case_.caseHandlerRole}
+                        dateText={`Submitted ${new Date(case_.dateDisclosed).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}`}
+                      />
                     </div>
                     <CaseProgressBar case_={case_} />
                   </div>

@@ -39,24 +39,26 @@ export default function ProjectDetailPage() {
           Back to Applications
         </button>
 
-        <UnifiedApplicantCaseDetail
-          app={{
-            id: app.id,
-            title: app.title,
-            ipType: app.ipType as any,
-            stage: isPros ? 'prosecution' : 'pre-protection',
-            submittedDate: app.dateDisclosed,
-            college: app.college,
-            department: app.department,
-            primaryInventor: app.inventorName,
-            handler: app.caseHandler?.name,
-            handlerEmail: app.caseHandler?.email,
-            currentStep: app.preProtectionStep || 1,
-            blocked: app.preProtectionBlocked,
-            currentProsStage: app.prosecutionStep || 0,
-            applicationNo: app.projectCode,
-          }}
-        />
+        <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+          <UnifiedApplicantCaseDetail
+            app={{
+              id: app.id,
+              ttbdoAppNo: app.projectCode || app.id,
+              title: app.title,
+              ipType: app.ipType as any,
+              stage: isPros ? 'prosecution' : 'pre-protection',
+              submittedDate: app.dateDisclosed,
+              college: app.college,
+              department: app.department,
+              primaryInventor: app.inventorName,
+              handler: app.caseHandler?.name,
+              handlerEmail: app.caseHandler?.email,
+              currentStep: app.preProtectionStep || 1,
+              blocked: app.preProtectionBlocked,
+              currentProsStage: app.prosecutionStep || 0,
+            }}
+          />
+        </div>
       </div>
     </div>
   );

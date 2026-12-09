@@ -4,18 +4,53 @@
   right: 0 !important;
 }
 
-/* Global button hover emphasis */
+/* Global subtle button micro-interactions */
 button:not(:disabled) {
   cursor: pointer;
-  transition: box-shadow 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+  transition:
+    background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 button:not(:disabled):hover {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(141, 20, 54, 0.08);
   transform: translateY(-1px);
 }
 
 button:not(:disabled):active {
-  transform: translateY(0px) scale(0.98);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
+  transform: translateY(0) scale(0.97);
+  box-shadow: 0 1px 2px rgba(141, 20, 54, 0.08);
+}
+
+/* Enhanced subtle animation for case card action buttons */
+.case-card-btn:not(:disabled),
+.bg-gray-50.border-t button:not(:disabled) {
+  position: relative;
+  transition:
+    background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.case-card-btn:not(:disabled):hover,
+.bg-gray-50.border-t button:not(:disabled):hover {
+  transform: translateY(-1.5px);
+  box-shadow: 0 4px 12px rgba(141, 20, 54, 0.12);
+}
+
+.case-card-btn:not(:disabled):hover svg,
+.bg-gray-50.border-t button:not(:disabled):hover svg {
+  transform: scale(1.1);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.case-card-btn:not(:disabled):active,
+.bg-gray-50.border-t button:not(:disabled):active {
+  transform: translateY(0) scale(0.96);
+  box-shadow: 0 1px 3px rgba(141, 20, 54, 0.1);
 }

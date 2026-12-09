@@ -47,6 +47,21 @@ export default function ApplicantNav() {
     try { return localStorage.getItem('ipasa_app_sidebar') === 'open'; }
     catch { return false; }
   });
+  const sidebarRef = useRef<HTMLElement>(null);
+  const toggleBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (sidebarRef.current?.contains(target) || toggleBtnRef.current?.contains(target)) {
+        return;
+      }
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick, true);
+    return () => document.removeEventListener('mousedown', handleOutsideClick, true);
+  }, [open]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   useEffect(() => {
     try { localStorage.setItem('ipasa_app_sidebar', open ? 'open' : 'closed'); }
@@ -90,6 +105,7 @@ export default function ApplicantNav() {
         <div className="absolute top-0 left-0 right-0 h-0.5 bg-[#8d1436]" />
 
         <button
+          ref={toggleBtnRef}
           onClick={() => setOpen(v => !v)}
           className="w-9 h-9 flex items-center justify-center rounded-lg text-gray-600 hover:bg-[#fdf0f3] hover:text-[#8d1436] transition-colors flex-shrink-0"
         >
@@ -129,25 +145,10 @@ export default function ApplicantNav() {
         </div>
       </header>
 
-      {/* Backdrop: closes sidebar and relays click to underlying element in one click */}
-      {open && (
-        <div
-          className="fixed inset-0 z-30"
-          style={{ top: TOP_H }}
-          onMouseDown={(e) => {
-            const x = e.clientX;
-            const y = e.clientY;
-            setOpen(false);
-            requestAnimationFrame(() => {
-              (document.elementFromPoint(x, y) as HTMLElement)?.click();
-            });
-          }}
-        />
-      )}
-
       {/* Fixed left sidebar */}
       <aside
-        className="fixed left-0 bottom-0 bg-white border-r border-gray-200 z-40 flex flex-col overflow-hidden transition-all duration-300"
+        ref={sidebarRef}
+        className="fixed left-0 bottom-0 bg-white border-r border-gray-200 z-40 flex flex-col overflow-hidden transition-all duration-300 shadow-lg"
         style={{ top: TOP_H, width: open ? SIDEBAR_W : 0 }}
       >
         <div className="flex flex-col h-full" style={{ width: SIDEBAR_W }}>

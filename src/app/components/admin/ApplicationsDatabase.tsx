@@ -1,19 +1,32 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Search, Filter, Eye, X } from 'lucide-react';
 import AdminNav from './AdminNav';
 import { AssignHandlerModal } from '../modals/AssignHandlerModal';
-import { useDatabase, Application } from '../../context/DatabaseContext';
 import { supabase } from '../../lib/supabase';
+import { toast } from 'sonner';
 
-function CaseDetailsPanel({ app, onClose }: { app: Application; onClose: () => void }) {
+interface UnassignedApplication {
+  id: string;
+  dbId: string;
+  dateDisclosed: string;
+  publicDisclosureDate?: string;
+  title: string;
+  description?: string;
+  ipType: string;
+  inventorName: string;
+  applicantEmail?: string;
+  college: string;
+  department: string;
+  fundingAgency?: string;
+}
+
+function CaseDetailsPanel({ app, onClose }: { app: UnassignedApplication; onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-end pointer-events-none">
-      {/* Backdrop */}
       <div
         className="absolute inset-0 bg-black/30 pointer-events-auto"
         onClick={onClose}
       />
-      {/* Floating panel */}
       <div className="relative pointer-events-auto bg-white shadow-2xl border-l border-gray-200 h-full w-full max-w-md overflow-y-auto">
         <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between z-10">
           <div>
@@ -29,22 +42,20 @@ function CaseDetailsPanel({ app, onClose }: { app: Application; onClose: () => v
         </div>
 
         <div className="px-6 py-6 space-y-6">
-          {/* IP Type badge */}
-          <div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-mono text-gray-500">{app.id}</span>
             <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getTypeColor(app.ipType)}`}>
               {app.ipType}
             </span>
           </div>
 
-          {/* Abstract / Description */}
-          {(app as any).description && (
+          {app.description && (
             <div className="bg-gray-50 rounded-xl border border-gray-100 px-4 py-4">
               <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Abstract</h3>
-              <p className="text-sm text-gray-700 leading-relaxed">{(app as any).description}</p>
+              <p className="text-sm text-gray-700 leading-relaxed">{app.description}</p>
             </div>
           )}
 
-          {/* Inventor info */}
           <div>
             <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3">Primary Inventor</h3>
             <div className="space-y-2">
@@ -52,10 +63,10 @@ function CaseDetailsPanel({ app, onClose }: { app: Application; onClose: () => v
                 <p className="text-xs text-gray-500">Name</p>
                 <p className="text-sm font-semibold text-gray-900">{app.inventorName}</p>
               </div>
-              {app.inventors?.[0]?.email && (
+              {app.applicantEmail && (
                 <div>
                   <p className="text-xs text-gray-500">Applicant Email</p>
-                  <a href={`mailto:${app.inventors[0].email}`} className="text-sm text-blue-600 hover:underline">{app.inventors[0].email}</a>
+                  <a href={`mailto:${app.applicantEmail}`} className="text-sm text-blue-600 hover:underline">{app.applicantEmail}</a>
                 </div>
               )}
               <div>
@@ -69,7 +80,6 @@ function CaseDetailsPanel({ app, onClose }: { app: Application; onClose: () => v
             </div>
           </div>
 
-          {/* Submission info */}
           <div>
             <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3">Submission</h3>
             <div className="space-y-2">
@@ -90,10 +100,10 @@ function CaseDetailsPanel({ app, onClose }: { app: Application; onClose: () => v
             </div>
           </div>
 
-          {(app as any).fundingAgency && (
+          {app.fundingAgency && (
             <div>
               <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3">Funding</h3>
-              <p className="text-sm text-gray-900">{(app as any).fundingAgency}</p>
+              <p className="text-sm text-gray-900">{app.fundingAgency}</p>
             </div>
           )}
         </div>
@@ -113,35 +123,142 @@ function getTypeColor(type: string) {
   }
 }
 
+/** Admin & OIC queue for incoming disclosures awaiting Case Handler assignment. */
 export default function ApplicationsDatabase() {
-  const { applications, removeApplication } = useDatabase();
+  const [applications, setApplications] = useState<UnassignedApplication[]>([]);
+  const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedType, setSelectedType] = useState('All');
-  const [selectedApp, setSelectedApp] = useState<Application | null>(null);
-  const [detailsApp, setDetailsApp] = useState<Application | null>(null);
+  const [selectedApp, setSelectedApp] = useState<UnassignedApplication | null>(null);
+  const [detailsApp, setDetailsApp] = useState<UnassignedApplication | null>(null);
+
+  const fetchUnassigned = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data: rows } = await supabase
+        .from('ip_cases')
+        .select('*')
+        .is('assigned_handler_id', null)
+        .order('created_at', { ascending: false });
+
+      if (!rows || rows.length === 0) {
+        setApplications([]);
+        return;
+      }
+
+      const caseIds = rows.map(r => r.id);
+      const applicantIds = Array.from(new Set(rows.map(r => r.applicant_id).filter(Boolean)));
+
+      const [{ data: discRows }, { data: applicantProfiles }] = await Promise.all([
+        supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds),
+        applicantIds.length > 0
+          ? supabase.from('profiles').select('id, full_name, first_name, last_name, email, college, department').in('id', applicantIds)
+          : Promise.resolve({ data: [] as any[] }),
+      ]);
+
+      const discMap: Record<string, any> = {};
+      (discRows || []).forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+      const profMap: Record<string, any> = {};
+      (applicantProfiles || []).forEach(p => { profMap[p.id] = p; });
+
+      const mapped: UnassignedApplication[] = rows.map(row => {
+        const fd = discMap[row.id] || {};
+        const prof = row.applicant_id ? profMap[row.applicant_id] : null;
+        const profName = prof
+          ? ((prof.full_name || '').trim() || `${prof.first_name || ''} ${prof.last_name || ''}`.trim())
+          : '';
+        return {
+          id: row.ttbdo_app_no || row.id,
+          dbId: row.id,
+          dateDisclosed: row.created_at ? row.created_at.split('T')[0] : new Date().toISOString().split('T')[0],
+          publicDisclosureDate: fd.publicDisclosureDate || undefined,
+          title: row.title,
+          description: fd.description || undefined,
+          ipType: row.ip_type || 'Patent',
+          inventorName: fd.primaryInventor || fd.inventors?.[0]?.name || profName || 'UPLB Researcher',
+          applicantEmail: fd.contactEmail || fd.inventors?.[0]?.email || prof?.email || undefined,
+          college: fd.college || prof?.college || 'University of the Philippines Los Baños',
+          department: fd.department || prof?.department || 'TTBDO',
+          fundingAgency: fd.fundingSource || undefined,
+        };
+      });
+
+      setApplications(mapped);
+    } catch (err) {
+      console.warn('Unassigned cases load notice:', err);
+      setApplications([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchUnassigned();
+    const onFocus = () => { fetchUnassigned(); };
+    window.addEventListener('focus', onFocus);
+    const channel = supabase
+      .channel('admin_unassigned_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ip_cases' }, () => { fetchUnassigned(); })
+      .subscribe();
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      supabase.removeChannel(channel);
+    };
+  }, [fetchUnassigned]);
 
   const filteredApplications = applications.filter(app => {
+    const q = searchTerm.toLowerCase();
     const matchesSearch =
-      app.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      app.inventorName.toLowerCase().includes(searchTerm.toLowerCase());
+      !q ||
+      app.title.toLowerCase().includes(q) ||
+      app.inventorName.toLowerCase().includes(q) ||
+      app.id.toLowerCase().includes(q);
     const matchesType = selectedType === 'All' || app.ipType === selectedType;
     return matchesSearch && matchesType;
   });
 
-  const handleAssign = async (id: string, handler: string, deadline?: string) => {
-    removeApplication(id);
-    try {
-      await supabase.from('ip_cases').update({
-        status: 'Assigned',
-        due_date: deadline || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-      }).or(`id.eq.${id},ttbdo_app_no.eq.${id}`);
+  const handleAssign = async (id: string, handlerName: string, deadline?: string, handlerId?: string) => {
+    const target = applications.find(a => a.id === id || a.dbId === id);
+    if (!target || !handlerId) {
+      toast.error('Unable to resolve selected case handler ID.');
+      return;
+    }
 
-      await supabase.from('handler_assignment_logs').insert({
-        assigned_at: new Date().toISOString(),
-        transfer_reason: `Case assigned to ${handler}`,
+    try {
+      const dueDate = deadline || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
+      const { error: updateErr } = await supabase
+        .from('ip_cases')
+        .update({
+          assigned_handler_id: handlerId,
+          status: 'Assigned',
+          due_date: dueDate,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', target.dbId);
+
+      if (updateErr) {
+        toast.error(updateErr.message || 'Failed to assign case handler.');
+        return;
+      }
+
+      const { data: { user } } = await supabase.auth.getUser();
+      await supabase.from('case_progress').insert({
+        case_id: target.dbId,
+        stage: 'Pre-Protection',
+        step_name: 'Case Handler Assigned',
+        step_index: 2,
+        is_completed: true,
+        completed_at: new Date().toISOString(),
+        updated_by: user?.id || null,
       });
+
+      await supabase.from('disclosures').update({ is_editable: false }).eq('case_id', target.dbId);
+
+      setApplications(prev => prev.filter(a => a.dbId !== target.dbId));
     } catch (e) {
-      console.warn('Handler assignment sync notice:', e);
+      console.warn('Handler assignment sync error:', e);
+      toast.error('Failed to assign case handler.');
     }
   };
 
@@ -160,7 +277,7 @@ export default function ApplicationsDatabase() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
               <input
                 type="text"
-                placeholder="Search by title or inventor name..."
+                placeholder="Search by title, case ID, or inventor name..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
                 className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] text-sm"
@@ -175,9 +292,9 @@ export default function ApplicationsDatabase() {
               >
                 <option>All</option>
                 <option>Patent</option>
-                <option>Trademark</option>
                 <option>Utility Model</option>
-
+                <option>Industrial Design</option>
+                <option>Trademark</option>
                 <option>Copyright</option>
               </select>
             </div>
@@ -200,11 +317,12 @@ export default function ApplicationsDatabase() {
               </thead>
               <tbody className="divide-y divide-gray-200 bg-white">
                 {filteredApplications.map(app => (
-                  <tr key={app.id} className="hover:bg-gray-50 transition-colors">
+                  <tr key={app.dbId} className="hover:bg-gray-50 transition-colors">
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">
                       {new Date(app.dateDisclosed).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
                     </td>
                     <td className="px-6 py-4 text-sm font-medium text-gray-900 max-w-xs">
+                      <div className="text-[11px] font-mono text-[#8d1436]">{app.id}</div>
                       <div className="truncate" title={app.title}>{app.title}</div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
@@ -242,9 +360,9 @@ export default function ApplicationsDatabase() {
             </table>
           </div>
 
-          {filteredApplications.length === 0 && (
+          {!loading && filteredApplications.length === 0 && (
             <div className="text-center py-12">
-              <p className="text-gray-500 text-sm">No applications found matching your criteria.</p>
+              <p className="text-gray-500 text-sm">No unassigned applications awaiting case handler assignment.</p>
             </div>
           )}
         </div>

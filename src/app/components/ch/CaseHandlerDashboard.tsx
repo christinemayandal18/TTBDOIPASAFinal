@@ -28,34 +28,46 @@ export default function CaseHandlerDashboard() {
     async function loadCases() {
       try {
         const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-          const { data: profile } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
-          if (profile) {
-            setCurrentUser({
-              name: profile.full_name || profile.email.split('@')[0],
-              id: profile.id.slice(0, 8),
-              email: profile.email,
-            });
-          }
+        if (!user) {
+          setCases([]);
+          return;
+        }
+        const { data: profile } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
+        if (profile) {
+          setCurrentUser({
+            name: profile.full_name || `${profile.first_name || ''} ${profile.last_name || ''}`.trim() || profile.email.split('@')[0],
+            id: profile.id.slice(0, 8),
+            email: profile.email,
+          });
         }
 
-        let query = supabase.from('ip_cases').select('*').order('created_at', { ascending: false });
-        if (user) {
-          query = query.or(`assigned_handler_id.eq.${user.id},assigned_handler_id.is.null`);
-        }
-        const { data } = await query;
+        // Strict scoping: Case Handlers only see cases explicitly assigned to them by Admin or OIC
+        const { data } = await supabase
+          .from('ip_cases')
+          .select('*')
+          .eq('assigned_handler_id', user.id)
+          .order('created_at', { ascending: false });
+
         if (data && data.length > 0) {
-          const mapped: AssignedCase[] = data.map((row) => ({
-            id: row.ttbdo_app_no || row.id,
-            title: row.title,
-            ipType: (row.ip_type === 'Trademark' ? 'Trademark' : row.ip_type === 'Copyright' ? 'Copyright' : 'Industrial Design/Patent/UM') as any,
-            phase: (row.current_stage === 'Prosecution' ? 'Prosecution' : 'Pre-Protection') as any,
-            status: row.status || 'Active',
-            dateAssigned: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
-            inventorName: 'UPLB Researcher',
-            college: 'College of Agriculture and Food Science',
-            department: 'Institute of Crop Science',
-          }));
+          const caseIds = data.map(r => r.id);
+          const { data: discRows } = await supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds);
+          const discMap: Record<string, any> = {};
+          discRows?.forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+          const mapped: AssignedCase[] = data.map((row) => {
+            const fd = discMap[row.id] || {};
+            return {
+              id: row.ttbdo_app_no || row.id,
+              title: row.title,
+              ipType: (row.ip_type === 'Trademark' ? 'Trademark' : row.ip_type === 'Copyright' ? 'Copyright' : 'Industrial Design/Patent/UM') as any,
+              phase: (row.current_stage === 'Prosecution' ? 'Prosecution' : 'Pre-Protection') as any,
+              status: row.status || 'Active',
+              dateAssigned: row.updated_at ? row.updated_at.split('T')[0] : (row.created_at ? row.created_at.split('T')[0] : ''),
+              inventorName: fd.primaryInventor || fd.inventors?.[0]?.name || 'UPLB Researcher',
+              college: fd.college || 'University of the Philippines Los Baños',
+              department: fd.department || 'TTBDO',
+            };
+          });
           setCases(mapped);
         } else {
           setCases([]);

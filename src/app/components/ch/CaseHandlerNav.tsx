@@ -50,6 +50,21 @@ export default function CaseHandlerNav() {
     try { return localStorage.getItem('ipasa_ch_sidebar') === 'open'; }
     catch { return false; }
   });
+  const sidebarRef = useRef<HTMLElement>(null);
+  const toggleBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (sidebarRef.current?.contains(target) || toggleBtnRef.current?.contains(target)) {
+        return;
+      }
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick, true);
+    return () => document.removeEventListener('mousedown', handleOutsideClick, true);
+  }, [open]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [chName, setChName] = useState('Case Handler');
   const [chPosition, setChPosition] = useState('Senior Case Handler');
@@ -106,7 +121,7 @@ export default function CaseHandlerNav() {
       <header className="fixed top-0 left-0 right-0 bg-white border-b border-gray-200 shadow-sm z-50 flex items-center gap-3 px-4" style={{ height: TOP_H }}>
         <div className="absolute top-0 left-0 right-0 h-0.5 bg-[#8d1436]" />
 
-        <button onClick={() => setOpen(v => !v)} className="w-9 h-9 flex items-center justify-center rounded-lg text-gray-600 hover:bg-[#fdf0f3] hover:text-[#8d1436] transition-colors flex-shrink-0" aria-label="Toggle sidebar">
+        <button ref={toggleBtnRef} onClick={() => setOpen(v => !v)} className="w-9 h-9 flex items-center justify-center rounded-lg text-gray-600 hover:bg-[#fdf0f3] hover:text-[#8d1436] transition-colors flex-shrink-0" aria-label="Toggle sidebar">
           <Menu className="w-5 h-5" />
         </button>
 
@@ -162,7 +177,8 @@ export default function CaseHandlerNav() {
 
           {/* Sidebar navigation */}
           <aside
-            className={`fixed top-0 left-0 bottom-0 bg-white border-r border-gray-200 z-40 transition-transform duration-200 ease-in-out flex flex-col ${open ? 'translate-x-0' : '-translate-x-full'
+            ref={sidebarRef}
+            className={`fixed top-0 left-0 bottom-0 bg-white border-r border-gray-200 z-40 transition-transform duration-200 ease-in-out flex flex-col shadow-lg ${open ? 'translate-x-0' : '-translate-x-full'
               }`}
             style={{ width: SIDEBAR_W, paddingTop: TOP_H }}
           >

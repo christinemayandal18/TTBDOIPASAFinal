@@ -48,6 +48,7 @@ interface DatabaseContextType {
   applications: Application[];
   addApplication: (app: Omit<Application, 'id'>) => void;
   removeApplication: (id: string) => void;
+  refreshApplications: () => Promise<void>;
 }
 
 const DatabaseContext = createContext<DatabaseContextType | undefined>(undefined);
@@ -56,44 +57,44 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
   const [applications, setApplications] = useState<Application[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Sync real live data from Supabase
-  useEffect(() => {
-    async function syncFromSupabase() {
-      try {
-        const { data, error } = await supabase
-          .from('ip_cases')
-          .select('*')
-          .order('created_at', { ascending: false });
+  const syncFromSupabase = async () => {
+    try {
+      const { data } = await supabase
+        .from('ip_cases')
+        .select('*')
+        .order('created_at', { ascending: false });
 
-        if (data && data.length > 0) {
-          const liveApps: Application[] = data.map(c => ({
-            id: c.ttbdo_app_no || c.id,
-            dateDisclosed: c.created_at ? c.created_at.split('T')[0] : new Date().toISOString().split('T')[0],
-            title: c.title,
-            ipType: c.ip_type,
-            inventorName: 'UPLB Researcher',
-            college: 'University of the Philippines Los Baños',
-            department: 'TTBDO Registered Case',
-            status: c.status || 'Active',
-            projectCode: c.ttbdo_app_no,
-            preProtectionStep: c.current_stage === 'Pre-Protection' ? 2 : 6,
-            prosecutionStep: c.current_stage === 'Prosecution' ? 1 : 0,
-            prosecutionType: (c.ip_type.toLowerCase().includes('model')
-              ? 'utility-model'
-              : c.ip_type.toLowerCase().includes('trademark')
-                ? 'trademark'
-                : 'patent') as any,
-          }));
-          setApplications(liveApps);
-        } else {
-          setApplications([]);
-        }
-      } catch (e) {
-        console.warn('Supabase sync notice:', e);
-      } finally {
-        setIsLoading(false);
+      if (data && data.length > 0) {
+        const liveApps: Application[] = data.map(c => ({
+          id: c.ttbdo_app_no || c.id,
+          dateDisclosed: c.created_at ? c.created_at.split('T')[0] : new Date().toISOString().split('T')[0],
+          title: c.title,
+          ipType: c.ip_type,
+          inventorName: 'UPLB Researcher',
+          college: 'University of the Philippines Los Baños',
+          department: 'TTBDO Registered Case',
+          status: c.status || 'Active',
+          projectCode: c.ttbdo_app_no,
+          preProtectionStep: c.current_stage === 'Pre-Protection' ? 2 : 6,
+          prosecutionStep: c.current_stage === 'Prosecution' ? 1 : 0,
+          prosecutionType: (c.ip_type.toLowerCase().includes('model')
+            ? 'utility-model'
+            : c.ip_type.toLowerCase().includes('trademark')
+              ? 'trademark'
+              : 'patent') as any,
+        }));
+        setApplications(liveApps);
+      } else {
+        setApplications([]);
       }
+    } catch (e) {
+      console.warn('Supabase sync notice:', e);
+    } finally {
+      setIsLoading(false);
     }
+  };
+
+  useEffect(() => {
     syncFromSupabase();
   }, []);
 
@@ -104,9 +105,9 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
       id: ttbdoNo,
       projectCode: ttbdoNo,
     };
-    setApplications(prev => [newApp, ...prev]);
+    setApplications(prev => [newApp, ...prev.filter(a => a.id !== ttbdoNo)]);
 
-    // Only insert if not already inserted with a known projectCode
+    // Only insert if not already persisted with an explicit projectCode
     if (!app.projectCode) {
       try {
         const { data: { user } } = await supabase.auth.getUser();
@@ -117,6 +118,7 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
           current_stage: app.prosecutionStep && app.prosecutionStep > 0 ? 'Prosecution' : 'Pre-Protection',
           status: app.status || 'Active',
           applicant_id: user?.id || null,
+          assigned_handler_id: null,
           due_date: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
         });
       } catch (err) {
@@ -125,15 +127,13 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const removeApplication = async (id: string) => {
+  /** Removes a case from the local context queue without deleting the underlying database record. */
+  const removeApplication = (id: string) => {
     setApplications(prev => prev.filter(app => app.id !== id));
-    try {
-      await supabase.from('ip_cases').delete().or(`id.eq.${id},ttbdo_app_no.eq.${id}`);
-    } catch { }
   };
 
   return (
-    <DatabaseContext.Provider value={{ applications, addApplication, removeApplication }}>
+    <DatabaseContext.Provider value={{ applications, addApplication, removeApplication, refreshApplications: syncFromSupabase }}>
       {children}
     </DatabaseContext.Provider>
   );

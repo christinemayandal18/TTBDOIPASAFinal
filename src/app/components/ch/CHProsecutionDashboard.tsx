@@ -1,6 +1,23 @@
 import { supabase } from '../../lib/supabase';
+import {
+  fetchResponseThreadsForCases,
+  createResponseRequest,
+  replyToResponseThread,
+  closeResponseThread,
+  fetchRemarksForCases,
+  createCaseRemark,
+  replyToCaseRemark,
+  markCaseRemarkRead,
+  markCaseRemarkResolved,
+} from '../../lib/caseCommunications';
+import {
+  fetchApplicantProfileMap,
+  resolveConsistentCaseDetails,
+  persistCaseFolderLink,
+} from '../../lib/caseDetails';
 import { StageRegressionModal } from '../modals/StageRegressionModal';
-import { useState, useEffect, useRef } from 'react';
+import { CompletedPreProtectionBar } from '../shared/CompletedPreProtectionBar';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation } from 'react-router';
 import { FolderOpen, Pencil, MessageSquare, Check, ChevronDown, ChevronUp, ChevronRight, Search, Filter, AlertTriangle, Undo2, Upload, X, CheckCircle, LayoutGrid, LayoutList, Send, Paperclip, Eye } from 'lucide-react';
 import CaseHandlerNav from './CaseHandlerNav';
@@ -234,51 +251,115 @@ export default function CHProsecutionDashboard() {
   const [cases, setCases] = useState<ProsCase[]>([]);
   const [loadingCases, setLoadingCases] = useState(true);
 
-  useEffect(() => {
-    async function fetchProsCases() {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        let query = supabase.from('ip_cases').select('*').eq('current_stage', 'Prosecution').order('created_at', { ascending: false });
-        if (user) {
-          query = query.or(`assigned_handler_id.eq.${user.id},assigned_handler_id.is.null`);
-        }
-        const { data } = await query;
-        if (data && data.length > 0) {
-          const mapped: ProsCase[] = data.map((row) => ({
+  const fetchProsCases = useCallback(async () => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        setCases([]);
+        return;
+      }
+      // Strict scoping: only Prosecution cases explicitly assigned to this Case Handler
+      const { data } = await supabase
+        .from('ip_cases')
+        .select('*')
+        .eq('current_stage', 'Prosecution')
+        .eq('assigned_handler_id', user.id)
+        .order('created_at', { ascending: false });
+
+      if (data && data.length > 0) {
+        const caseIds = data.map(r => r.id);
+        const applicantIds = data.map(r => r.applicant_id).filter(Boolean);
+        const [applicantMap, { data: discRows }, { data: progRows }, remarksMap, threadsMap] = await Promise.all([
+          fetchApplicantProfileMap(applicantIds),
+          supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds),
+          supabase.from('case_progress').select('case_id, stage, step_index, is_completed').in('case_id', caseIds),
+          fetchRemarksForCases(caseIds),
+          fetchResponseThreadsForCases(caseIds),
+        ]);
+        const discMap: Record<string, any> = {};
+        discRows?.forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+        const prosProgMap: Record<string, number> = {};
+        progRows?.forEach(p => {
+          if (p.is_completed && p.stage === 'Prosecution') {
+            prosProgMap[p.case_id] = Math.max(prosProgMap[p.case_id] || 0, p.step_index || 0);
+          }
+        });
+
+        const mapped: ProsCase[] = data.map((row) => {
+          const fd = discMap[row.id] || {};
+          const details = resolveConsistentCaseDetails(row, fd, row.applicant_id ? applicantMap[row.applicant_id] : null);
+          const normType = (row.ip_type || '').toLowerCase();
+          const prosType: ProsType = normType.includes('model')
+            ? 'utility-model'
+            : normType.includes('trademark')
+            ? 'trademark'
+            : normType.includes('copyright')
+            ? 'copyright'
+            : normType.includes('industrial') || normType.includes('design')
+            ? 'industrial-design'
+            : 'patent';
+          return {
             id: row.id,
             ttbdoAppNo: row.ttbdo_app_no || row.id.slice(0, 8),
             applicationNo: row.ipophl_app_no || row.ttbdo_app_no || row.id.slice(0, 8),
             title: row.title,
-            description: row.title,
-            inventorName: 'UPLB Researcher',
-            college: 'College of Agriculture and Food Science',
-            department: 'Institute of Crop Science',
-            contactEmail: 'researcher@up.edu.ph',
-            fundingAgency: 'DOST-PCAARRD',
-            filedDate: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
-            dateDisclosed: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
-            currentStage: 1,
-            prosType: (row.ip_type.toLowerCase().includes('model') ? 'utility-model' : row.ip_type.toLowerCase().includes('trademark') ? 'trademark' : 'patent') as any,
+            description: details.description,
+            inventorName: details.inventorName,
+            college: details.college,
+            department: details.department,
+            contactEmail: details.contactEmail,
+            fundingAgency: details.fundingAgency,
+            filedDate: row.updated_at ? row.updated_at.split('T')[0] : details.dateDisclosed,
+            dateDisclosed: details.dateDisclosed,
+            publicDisclosureDate: details.publicDisclosureDate,
+            currentStage: prosProgMap[row.id] || 1,
+            prosType,
             ipTypeLabel: row.ip_type || 'Patent',
-            category: (row.ip_type === 'Trademark' ? 'Trademark' : row.ip_type === 'Copyright' ? 'Copyright' : 'Patent') as any,
+            category: (row.ip_type || 'Patent') as ProsCase['category'],
             status: (row.status || 'Active') as any,
+            folderLink: details.folderLink,
             completedDetailSteps: new Set<number>(),
-          }));
-          setCases(mapped);
-        } else {
-          setCases([]);
-        }
-      } catch (err) {
-        console.warn('CH prosecution load notice:', err);
-      } finally {
-        setLoadingCases(false);
+            secondaryInventors: details.secondaryInventors,
+            unifiedRemarks: remarksMap[row.id] || [],
+            responseRequests: threadsMap[row.id] || [],
+          };
+        });
+        setCases(mapped);
+        setRemarksCase(prev => (prev ? mapped.find(c => c.id === prev.id) ?? prev : null));
+        setResponseCase(prev => (prev ? mapped.find(c => c.id === prev.id) ?? prev : null));
+      } else {
+        setCases([]);
       }
+    } catch (err) {
+      console.warn('CH prosecution load notice:', err);
+    } finally {
+      setLoadingCases(false);
     }
-    fetchProsCases();
   }, []);
+
+  useEffect(() => {
+    fetchProsCases();
+    const onFocus = () => { fetchProsCases(); };
+    window.addEventListener('focus', onFocus);
+    const channel = supabase
+      .channel('ch_prosecution_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ip_cases' }, () => { fetchProsCases(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_remarks' }, () => { fetchProsCases(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_threads' }, () => { fetchProsCases(); })
+      .subscribe();
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      supabase.removeChannel(channel);
+    };
+  }, [fetchProsCases]);
   const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
   const [expandedDetails, setExpandedDetails] = useState<Set<string>>(new Set());
   const [expandedSubStages, setExpandedSubStages] = useState<Set<string>>(new Set());
+  const [cardPhaseTabs, setCardPhaseTabs] = useState<Record<string, 'pre-protection' | 'prosecution'>>({});
+  const getPhaseTab = (id: string) => cardPhaseTabs[id] ?? 'prosecution';
+  const setPhaseTab = (id: string, tab: 'pre-protection' | 'prosecution') =>
+    setCardPhaseTabs(prev => ({ ...prev, [id]: tab }));
   const toggleDetails = (id: string) => setExpandedDetails(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const toggleSubStage = (caseId: string, stageIdx: number) => {
     const key = `${caseId}-${stageIdx}`;
@@ -363,38 +444,77 @@ export default function CHProsecutionDashboard() {
 
   const toggleExpand = (id: string) => setExpandedCards(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const update = (id: string, patch: Partial<ProsCase>) => setCases(prev => prev.map(c => c.id === id ? { ...c, ...patch } : c));
-  const handleSaveFolder = (id: string, link: string) => update(id, { folderLink: link });
+  const handleSaveFolder = (id: string, link: string) => {
+    update(id, { folderLink: link });
+    persistCaseFolderLink(id, link);
+  };
   const handleAttachFiles = (id: string, files: any[]) => update(id, { attachedFiles: files });
-  const handleAddRemark = (id: string, remark: UnifiedRemark) => {
-    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), remark] } : c));
-    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), remark] } : null);
+  const handleAddRemark = async (id: string, remark: UnifiedRemark) => {
+    const saved = await createCaseRemark(id, 'handler', remark.text, remark.attachmentName);
+    const finalRemark = saved ? { ...saved, fileUrl: remark.fileUrl } : remark;
+    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), finalRemark] } : c));
+    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), finalRemark] } : null);
   };
   const handleMarkResolved = (id: string, remarkId: string) => {
-    const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true } : r) });
+    markCaseRemarkResolved(remarkId);
+    const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
   const handleMarkRead = (id: string, remarkId: string) => {
+    markCaseRemarkRead(remarkId);
     const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
-  const handleAddReply = (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
-    const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), reply] } : r) });
+  const handleAddReply = async (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
+    const saved = await replyToCaseRemark(id, remarkId, 'handler', reply.text, reply.attachmentName);
+    const finalReply = saved ? { ...saved, fileUrl: reply.fileUrl } : reply;
+    const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), finalReply] } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
 
-  const handleSendRespReq = (caseId: string, message: string, attachmentName?: string) => {
-    const newReq: ResponseRequest = { id: `rr-${Date.now()}`, message, attachmentName, requestDate: new Date().toISOString(), status: 'pending', thread: [] };
-    setCases(prev => prev.map(c => c.id === caseId ? { ...c, responseRequests: [...(c.responseRequests ?? []), newReq] } : c));
+  const handleSendRespReq = async (caseId: string, message: string, attachmentName?: string) => {
+    const saved = await createResponseRequest(caseId, message, attachmentName);
+    const newReq: ResponseRequest = saved ?? {
+      id: `rr-${Date.now()}`,
+      message,
+      attachmentName,
+      requestDate: new Date().toISOString(),
+      status: 'pending',
+      thread: [],
+    };
+    const applyPatch = (c: ProsCase): ProsCase => ({ ...c, responseRequests: [...(c.responseRequests ?? []), newReq] });
+    setCases(prev => prev.map(c => (c.id === caseId ? applyPatch(c) : c)));
+    setResponseCase(prev => (prev && prev.id === caseId ? applyPatch(prev) : prev));
   };
-  const handleThreadReply = (caseId: string, rrId: string, text: string, attachmentName?: string) => {
-    const reply: ResponseReply = { id: `rpl-${Date.now()}`, author: 'handler', text, date: new Date().toISOString(), attachmentName };
-    setCases(prev => prev.map(c => c.id === caseId ? { ...c, responseRequests: (c.responseRequests ?? []).map(r => r.id === rrId ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), reply] } : r) } : c));
+  const handleThreadReply = async (caseId: string, rrId: string, text: string, attachmentName?: string) => {
+    const saved = await replyToResponseThread(caseId, rrId, 'handler', text, attachmentName);
+    const reply: ResponseReply = saved ?? {
+      id: `rpl-${Date.now()}`,
+      author: 'handler',
+      text,
+      date: new Date().toISOString(),
+      attachmentName,
+    };
+    const applyPatch = (c: ProsCase): ProsCase => ({
+      ...c,
+      responseRequests: (c.responseRequests ?? []).map(r =>
+        r.id === rrId ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), reply] } : r
+      ),
+    });
+    setCases(prev => prev.map(c => (c.id === caseId ? applyPatch(c) : c)));
+    setResponseCase(prev => (prev && prev.id === caseId ? applyPatch(prev) : prev));
   };
-  const handleCloseThread = (caseId: string, rrId: string) => {
-    setCases(prev => prev.map(c => c.id === caseId ? { ...c, responseRequests: (c.responseRequests ?? []).map(r => r.id === rrId ? { ...r, status: 'closed' as const } : r) } : c));
+  const handleCloseThread = async (caseId: string, rrId: string) => {
+    await closeResponseThread(rrId);
+    const applyPatch = (c: ProsCase): ProsCase => ({
+      ...c,
+      responseRequests: (c.responseRequests ?? []).map(r => (r.id === rrId ? { ...r, status: 'closed' as const } : r)),
+    });
+    setCases(prev => prev.map(c => (c.id === caseId ? applyPatch(c) : c)));
+    setResponseCase(prev => (prev && prev.id === caseId ? applyPatch(prev) : prev));
   };
 
   const handleCompleteDetailStep = (caseId: string, stepIdx: number) => {
@@ -576,11 +696,45 @@ export default function CHProsecutionDashboard() {
                       {case_.description && <p className="text-sm text-gray-600 mb-1 max-w-2xl leading-relaxed">{case_.description}</p>}
                       <p className="text-sm text-gray-500">{case_.inventorName} · {case_.college}</p>
                     </div>
-                    <div className="text-right ml-8 flex-shrink-0">
-                      <p className="text-xs text-gray-400 mt-0.5">Filed {new Date(case_.filedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</p>
+                    <div className="text-right ml-6 flex-shrink-0">
+                      <p className="text-xs text-gray-400">
+                        Filed {new Date(case_.filedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
+                      </p>
                     </div>
                   </div>
 
+                  {/* Two-phase tabs matching Applicant & Admin views */}
+                  <div className="flex items-center gap-4 border-b border-gray-200/80 mb-5">
+                    <button
+                      type="button"
+                      onClick={() => setPhaseTab(case_.id, 'pre-protection')}
+                      className={`pb-2.5 text-xs font-semibold transition-all border-b-2 flex items-center gap-2 ${
+                        getPhaseTab(case_.id) === 'pre-protection'
+                          ? 'border-[#8d1436] text-[#8d1436]'
+                          : 'border-transparent text-gray-500 hover:text-gray-800'
+                      }`}
+                    >
+                      <span>Pre-Protection</span>
+                      <span className={`w-1.5 h-1.5 rounded-full ${getPhaseTab(case_.id) === 'pre-protection' ? 'bg-[#8d1436]' : 'bg-gray-300'}`} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPhaseTab(case_.id, 'prosecution')}
+                      className={`pb-2.5 text-xs font-semibold transition-all border-b-2 flex items-center gap-2 ${
+                        getPhaseTab(case_.id) === 'prosecution'
+                          ? 'border-[#8d1436] text-[#8d1436]'
+                          : 'border-transparent text-gray-500 hover:text-gray-800'
+                      }`}
+                    >
+                      <span>Prosecution</span>
+                      <span className={`w-1.5 h-1.5 rounded-full ${getPhaseTab(case_.id) === 'prosecution' ? 'bg-[#8d1436]' : 'bg-gray-300'}`} />
+                    </button>
+                  </div>
+
+                  {getPhaseTab(case_.id) === 'pre-protection' ? (
+                    <CompletedPreProtectionBar ipType={case_.ipTypeLabel} filedDate={case_.filedDate} />
+                  ) : (
+                  <>
                   {/* Stage bar */}
                   <div className="flex items-start w-full gap-0 mb-4">
                     {stages.map((stage, idx) => {
@@ -714,6 +868,8 @@ export default function CHProsecutionDashboard() {
                         })}
                       </div>
                     </div>
+                  )}
+                  </>
                   )}
                 </div>
 
@@ -936,8 +1092,6 @@ export default function CHProsecutionDashboard() {
                                     const attachName = reqFiles[0]?.name;
                                     const prefixedAttachName = attachName ? prefixResponseFile(attachName, replyId, responseCase.id) : undefined;
                                     handleThreadReply(responseCase.id, req.id, threadReplyText.trim(), prefixedAttachName);
-                                    const newReply: ResponseReply = { id: replyId, author: 'handler', text: threadReplyText.trim(), date: new Date().toISOString(), attachmentName: prefixedAttachName };
-                                    setResponseCase(prev => prev ? { ...prev, responseRequests: (prev.responseRequests ?? []).map(r => r.id === req.id ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), newReply] } : r) } : null);
                                     if (reqFiles[0]) { const url = URL.createObjectURL(reqFiles[0]); setFileUrlMap(prev => ({ ...prev, ...(attachName ? { [attachName]: url } : {}), ...(prefixedAttachName ? { [prefixedAttachName]: url } : {}) })); }
                                     setReplyingToThreadId(null); setThreadReplyText(''); setReqFiles([]);
                                   }, { confirmLabel: 'Send Reply' })}
@@ -990,8 +1144,6 @@ export default function CHProsecutionDashboard() {
                         const attachName = newReqFiles[0]?.name;
                         const prefixedAttachName = attachName ? prefixResponseFile(attachName, requestId, responseCase.id) : undefined;
                         handleSendRespReq(responseCase.id, responseSendText.trim(), prefixedAttachName);
-                        const updated = [...(responseCase.responseRequests ?? []), { id: requestId, message: responseSendText.trim(), attachmentName: prefixedAttachName, requestDate: new Date().toISOString(), status: 'pending' as const, thread: [] as ResponseReply[] }];
-                        setResponseCase(prev => prev ? { ...prev, responseRequests: updated } : null);
                         if (newReqFiles[0]) { const url = URL.createObjectURL(newReqFiles[0]); setFileUrlMap(prev => ({ ...prev, ...(attachName ? { [attachName]: url } : {}), ...(prefixedAttachName ? { [prefixedAttachName]: url } : {}) })); }
                         setShowNewRequest(false); setResponseSendText(''); setNewReqFiles([]);
                       }, { confirmLabel: 'Send Request' })}

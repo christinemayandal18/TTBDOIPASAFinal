@@ -1,5 +1,21 @@
 import { supabase } from '../../lib/supabase';
-import React, { useState, useEffect, useRef } from 'react';
+import {
+  fetchResponseThreadsForCases,
+  createResponseRequest,
+  replyToResponseThread,
+  closeResponseThread,
+  fetchRemarksForCases,
+  createCaseRemark,
+  replyToCaseRemark,
+  markCaseRemarkRead,
+  markCaseRemarkResolved,
+} from '../../lib/caseCommunications';
+import {
+  fetchApplicantProfileMap,
+  resolveConsistentCaseDetails,
+  persistCaseFolderLink,
+} from '../../lib/caseDetails';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation } from 'react-router';
 import { FolderOpen, MessageSquare, Check, AlertTriangle, Search, Filter, CalendarClock, Bell, Upload, X, CheckCircle2, ArrowRightLeft, LayoutGrid, LayoutList, ChevronDown, ChevronUp, Send, Pencil, Paperclip, Eye, ClipboardList, Plus, Minus, Download } from 'lucide-react';
 import CaseHandlerNav from './CaseHandlerNav';
@@ -50,7 +66,7 @@ function loadPasReports(): Record<string, PASReportData> {
   try { const raw = localStorage.getItem(PAS_STORAGE_KEY); return raw ? JSON.parse(raw) : {}; } catch { return {}; }
 }
 function savePasReports(reports: Record<string, PASReportData>) {
-  try { localStorage.setItem(PAS_STORAGE_KEY, JSON.stringify(reports)); } catch {}
+  try { localStorage.setItem(PAS_STORAGE_KEY, JSON.stringify(reports)); } catch { }
 }
 
 interface StepDef { positive: string; negative: string; }
@@ -97,7 +113,7 @@ const STEPS: Record<string, StepDef[]> = {
 type IPType = 'Patent' | 'Utility Model' | 'Industrial Design' | 'Trademark' | 'Copyright';
 interface AttachedFile { name: string; size: number; uploadedAt: string; folder: 'attached files'; }
 interface CHCase {
-  id: string; title: string; description: string; ipType: IPType;
+  id: string; dbId?: string; title: string; description: string; ipType: IPType;
   dateDisclosed: string; publicDisclosureDate?: string; inventorName: string; college: string;
   department: string; fundingAgency: string; contactEmail: string;
   currentStep: number; blocked?: boolean; folderLink?: string;
@@ -125,8 +141,8 @@ function getStepState(idx: number, cur: number, blocked: boolean): StepState {
 }
 function StepNode({ state }: { state: StepState }) {
   if (state === 'accomplished') return <div className="w-9 h-9 rounded-full bg-[#8d1436] flex items-center justify-center flex-shrink-0 shadow-sm"><Check className="w-4 h-4 text-white stroke-[3]" /></div>;
-  if (state === 'ongoing')     return <div className="w-9 h-9 rounded-full border-2 border-[#8d1436] bg-white flex items-center justify-center flex-shrink-0 ring-4 ring-[#8d1436]/20"><div className="w-2.5 h-2.5 rounded-full bg-[#8d1436] animate-pulse" /></div>;
-  if (state === 'blocked')     return <div className="w-9 h-9 rounded-full border-2 border-amber-400 bg-amber-50 flex items-center justify-center flex-shrink-0 ring-4 ring-amber-200"><AlertTriangle className="w-4 h-4 text-amber-500" /></div>;
+  if (state === 'ongoing') return <div className="w-9 h-9 rounded-full border-2 border-[#8d1436] bg-white flex items-center justify-center flex-shrink-0 ring-4 ring-[#8d1436]/20"><div className="w-2.5 h-2.5 rounded-full bg-[#8d1436] animate-pulse" /></div>;
+  if (state === 'blocked') return <div className="w-9 h-9 rounded-full border-2 border-amber-400 bg-amber-50 flex items-center justify-center flex-shrink-0 ring-4 ring-amber-200"><AlertTriangle className="w-4 h-4 text-amber-500" /></div>;
   return <div className="w-9 h-9 rounded-full border-2 border-gray-200 bg-white flex items-center justify-center flex-shrink-0"><div className="w-2 h-2 rounded-full bg-gray-300" /></div>;
 }
 
@@ -259,7 +275,7 @@ ${data.ipcEntries?.length ? `<div class="label">IPC Classification</div><table><
 <h2>2. Search Strings and Databases</h2>
 <table><thead><tr><th>Database</th><th>Search String</th><th>Hits</th></tr></thead><tbody>${data.searchRows?.map(r => `<tr><td>${r.database}</td><td><code>${r.searchString}</code></td><td>${r.hits}</td></tr>`).join('') ?? ''}</tbody></table>
 <h2>3. Documents Considered Relevant</h2>
-${data.docRows?.map((r, i) => `<div class="label">Document ${i+1}</div><div class="val"><b>Category:</b> ${r.category} &nbsp; <b>Link:</b> ${r.pubLink || '—'}<br>${r.docInfo}<br><em>${r.abstract}</em></div>`).join('') ?? ''}
+${data.docRows?.map((r, i) => `<div class="label">Document ${i + 1}</div><div class="val"><b>Category:</b> ${r.category} &nbsp; <b>Link:</b> ${r.pubLink || '—'}<br>${r.docInfo}<br><em>${r.abstract}</em></div>`).join('') ?? ''}
 <h2>5. Recommendation</h2>
 <div class="val">${data.recommendation || '—'}</div>
 <div class="label">Novelty</div><div class="val">${yn(data.novelty)}${data.noveltyNotes ? ' — ' + data.noveltyNotes : ''}</div>
@@ -353,273 +369,273 @@ function PASReportModal({ case_, report, onSave, onClose, readOnly }: {
 
   return (
     <>
-    <div className="fixed inset-0 z-50 flex items-center justify-end">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative bg-white h-full w-full max-w-3xl flex flex-col shadow-2xl">
-        {/* Header */}
-        <div className="flex-shrink-0 px-6 py-4 border-b border-gray-200 flex items-center justify-between bg-white">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#8d1436]/10 flex items-center justify-center flex-shrink-0">
-              <ClipboardList className="w-5 h-5 text-[#8d1436]" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-gray-900">Prior Art Search Report</h2>
-                <span className={`text-xs px-2 py-0.5 rounded-full font-semibold flex-shrink-0 ${form.status === 'approved' ? 'bg-green-100 text-green-700' : form.status === 'pending_approval' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>{form.status === 'approved' ? 'Approved' : form.status === 'pending_approval' ? 'Pending Approval' : 'Draft'}</span>
+      <div className="fixed inset-0 z-50 flex items-center justify-end">
+        <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+        <div className="relative bg-white h-full w-full max-w-3xl flex flex-col shadow-2xl">
+          {/* Header */}
+          <div className="flex-shrink-0 px-6 py-4 border-b border-gray-200 flex items-center justify-between bg-white">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#8d1436]/10 flex items-center justify-center flex-shrink-0">
+                <ClipboardList className="w-5 h-5 text-[#8d1436]" />
               </div>
-              <p className="text-xs text-gray-500 truncate">{case_.id} · {case_.title}</p>
-            </div>
-          </div>
-          <button onClick={onClose} className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-400 flex-shrink-0 ml-4"><X className="w-4 h-4" /></button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-6 space-y-8">
-
-          {/* 1. General Information */}
-          <section>
-            <SectionHeader num="1" title="General Information" required />
-            <div className="grid grid-cols-2 gap-4">
-              <div className="col-span-2"><label className={labelCls}>University<Req /></label><input type="text" value={form.university} onChange={e => set('university', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
-              <div className="col-span-2"><label className={labelCls}>Researcher(s)<Req /></label><input type="text" value={form.researchers} onChange={e => set('researchers', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
-              <div className="col-span-2"><label className={labelCls}>Title of Invention / Creation<Req /></label><input type="text" value={form.title} onChange={e => set('title', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
-              <div><label className={labelCls}>Date of Research<Req /></label><input type="date" value={form.dateOfResearch} onChange={e => set('dateOfResearch', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
-              <div className="col-span-2"><label className={labelCls}>Abstract<Req /></label><textarea value={form.abstract} onChange={e => set('abstract', e.target.value)} rows={4} className={`${inputCls} resize-none`} readOnly={readOnly} /></div>
-              <div className="col-span-2"><label className={labelCls}>Keywords<Req /></label><input type="text" value={form.keywords} onChange={e => set('keywords', e.target.value)} placeholder="e.g. irrigation, IoT, moisture sensor" className={inputCls} readOnly={readOnly} /></div>
-              <div className="col-span-2">
-                <div className="flex items-center justify-between mb-2">
-                  <label className={labelCls + ' mb-0'}>International Patent Classification (IPC)<Req /></label>
-                  {!readOnly && <button onClick={addIPCEntry} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130]"><Plus className="w-3.5 h-3.5" /> Add IPC Entry</button>}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-bold text-gray-900">Prior Art Search Report</h2>
+                  <span className={`text-xs px-2 py-0.5 rounded-full font-semibold flex-shrink-0 ${form.status === 'approved' ? 'bg-green-100 text-green-700' : form.status === 'pending_approval' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>{form.status === 'approved' ? 'Approved' : form.status === 'pending_approval' ? 'Pending Approval' : 'Draft'}</span>
                 </div>
-                {form.ipcEntries.length === 0 ? (
-                  <p className="text-xs text-gray-400 italic py-2">{readOnly ? 'No IPC entries recorded.' : 'No IPC entries yet. Click "Add IPC Entry" to start.'}</p>
-                ) : (
-                  <div className="space-y-3">
-                    {form.ipcEntries.map((entry, idx) => (
-                      <div key={entry.id} className="border border-gray-200 rounded-xl p-3 relative bg-gray-50">
-                        {!readOnly && <button onClick={() => removeIPCEntry(entry.id)} className="absolute top-2.5 right-2.5 text-gray-300 hover:text-red-400 transition-colors"><X className="w-3.5 h-3.5" /></button>}
-                        <p className="text-[10px] font-bold text-[#8d1436] uppercase tracking-wide mb-2">Classification {idx + 1}</p>
-                        <div className="grid grid-cols-3 gap-2 mb-2">
-                          <div><label className={labelCls}>Code</label><input type="text" value={entry.code} onChange={e => updateIPCEntry(entry.id, 'code', e.target.value)} placeholder="e.g. A23K 30/00" className={inputCls + ' font-mono'} readOnly={readOnly} /></div>
-                          <div className="col-span-2"><label className={labelCls}>Description</label><input type="text" value={entry.description} onChange={e => updateIPCEntry(entry.id, 'description', e.target.value)} placeholder="e.g. Processes for preservation of animal feeding-stuffs" className={inputCls} readOnly={readOnly} /></div>
-                        </div>
-                        {entry.subEntries.length > 0 && (
-                          <div className="space-y-1.5 ml-4 mb-2">
-                            {entry.subEntries.map(sub => (
-                              <div key={sub.id} className="grid grid-cols-3 gap-2 items-center">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-gray-300 text-xs">└</span>
-                                  <input type="text" value={sub.code} onChange={e => updateIPCSub(entry.id, sub.id, 'code', e.target.value)} placeholder="e.g. 30/15" className={inputCls + ' font-mono text-xs py-1'} readOnly={readOnly} />
-                                </div>
-                                <div className="col-span-2 flex items-center gap-1.5">
-                                  <input type="text" value={sub.description} onChange={e => updateIPCSub(entry.id, sub.id, 'description', e.target.value)} placeholder="Sub-description..." className={inputCls + ' text-xs py-1 flex-1'} readOnly={readOnly} />
-                                  {!readOnly && <button onClick={() => removeIPCSub(entry.id, sub.id)} className="text-gray-300 hover:text-red-400 flex-shrink-0"><X className="w-3 h-3" /></button>}
-                                </div>
-                              </div>
-                            ))}
+                <p className="text-xs text-gray-500 truncate">{case_.id} · {case_.title}</p>
+              </div>
+            </div>
+            <button onClick={onClose} className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-400 flex-shrink-0 ml-4"><X className="w-4 h-4" /></button>
+          </div>
+
+          {/* Body */}
+          <div className="flex-1 overflow-y-auto px-6 py-6 space-y-8">
+
+            {/* 1. General Information */}
+            <section>
+              <SectionHeader num="1" title="General Information" required />
+              <div className="grid grid-cols-2 gap-4">
+                <div className="col-span-2"><label className={labelCls}>University<Req /></label><input type="text" value={form.university} onChange={e => set('university', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
+                <div className="col-span-2"><label className={labelCls}>Researcher(s)<Req /></label><input type="text" value={form.researchers} onChange={e => set('researchers', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
+                <div className="col-span-2"><label className={labelCls}>Title of Invention / Creation<Req /></label><input type="text" value={form.title} onChange={e => set('title', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
+                <div><label className={labelCls}>Date of Research<Req /></label><input type="date" value={form.dateOfResearch} onChange={e => set('dateOfResearch', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
+                <div className="col-span-2"><label className={labelCls}>Abstract<Req /></label><textarea value={form.abstract} onChange={e => set('abstract', e.target.value)} rows={4} className={`${inputCls} resize-none`} readOnly={readOnly} /></div>
+                <div className="col-span-2"><label className={labelCls}>Keywords<Req /></label><input type="text" value={form.keywords} onChange={e => set('keywords', e.target.value)} placeholder="e.g. irrigation, IoT, moisture sensor" className={inputCls} readOnly={readOnly} /></div>
+                <div className="col-span-2">
+                  <div className="flex items-center justify-between mb-2">
+                    <label className={labelCls + ' mb-0'}>International Patent Classification (IPC)<Req /></label>
+                    {!readOnly && <button onClick={addIPCEntry} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130]"><Plus className="w-3.5 h-3.5" /> Add IPC Entry</button>}
+                  </div>
+                  {form.ipcEntries.length === 0 ? (
+                    <p className="text-xs text-gray-400 italic py-2">{readOnly ? 'No IPC entries recorded.' : 'No IPC entries yet. Click "Add IPC Entry" to start.'}</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {form.ipcEntries.map((entry, idx) => (
+                        <div key={entry.id} className="border border-gray-200 rounded-xl p-3 relative bg-gray-50">
+                          {!readOnly && <button onClick={() => removeIPCEntry(entry.id)} className="absolute top-2.5 right-2.5 text-gray-300 hover:text-red-400 transition-colors"><X className="w-3.5 h-3.5" /></button>}
+                          <p className="text-[10px] font-bold text-[#8d1436] uppercase tracking-wide mb-2">Classification {idx + 1}</p>
+                          <div className="grid grid-cols-3 gap-2 mb-2">
+                            <div><label className={labelCls}>Code</label><input type="text" value={entry.code} onChange={e => updateIPCEntry(entry.id, 'code', e.target.value)} placeholder="e.g. A23K 30/00" className={inputCls + ' font-mono'} readOnly={readOnly} /></div>
+                            <div className="col-span-2"><label className={labelCls}>Description</label><input type="text" value={entry.description} onChange={e => updateIPCEntry(entry.id, 'description', e.target.value)} placeholder="e.g. Processes for preservation of animal feeding-stuffs" className={inputCls} readOnly={readOnly} /></div>
                           </div>
-                        )}
-                        {!readOnly && <button onClick={() => addIPCSub(entry.id)} className="flex items-center gap-1 text-[11px] text-gray-500 font-medium hover:text-[#8d1436] ml-4"><Plus className="w-3 h-3" /> Add Subclassification</button>}
-                      </div>
+                          {entry.subEntries.length > 0 && (
+                            <div className="space-y-1.5 ml-4 mb-2">
+                              {entry.subEntries.map(sub => (
+                                <div key={sub.id} className="grid grid-cols-3 gap-2 items-center">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-gray-300 text-xs">└</span>
+                                    <input type="text" value={sub.code} onChange={e => updateIPCSub(entry.id, sub.id, 'code', e.target.value)} placeholder="e.g. 30/15" className={inputCls + ' font-mono text-xs py-1'} readOnly={readOnly} />
+                                  </div>
+                                  <div className="col-span-2 flex items-center gap-1.5">
+                                    <input type="text" value={sub.description} onChange={e => updateIPCSub(entry.id, sub.id, 'description', e.target.value)} placeholder="Sub-description..." className={inputCls + ' text-xs py-1 flex-1'} readOnly={readOnly} />
+                                    {!readOnly && <button onClick={() => removeIPCSub(entry.id, sub.id)} className="text-gray-300 hover:text-red-400 flex-shrink-0"><X className="w-3 h-3" /></button>}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {!readOnly && <button onClick={() => addIPCSub(entry.id)} className="flex items-center gap-1 text-[11px] text-gray-500 font-medium hover:text-[#8d1436] ml-4"><Plus className="w-3 h-3" /> Add Subclassification</button>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* 2. Search Strings and Databases */}
+            <section>
+              <SectionHeader num="2" title="Search Strings and Databases" required />
+              <div className="border border-gray-200 rounded-xl overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50 border-b border-gray-200">
+                    <tr>
+                      <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500">Database</th>
+                      <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500">Search String</th>
+                      <th className="px-3 py-2 text-center text-xs font-semibold text-gray-500 w-20">Hits</th>
+                      {!readOnly && <th className="px-3 py-2 w-10" />}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {form.searchRows.map(row => (
+                      <tr key={row.id}>
+                        <td className="px-2 py-1.5"><input type="text" value={row.database} onChange={e => updateSearchRow(row.id, 'database', e.target.value)} placeholder="e.g. Google Patents" className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5" readOnly={readOnly} /></td>
+                        <td className="px-2 py-1.5"><input type="text" value={row.searchString} onChange={e => updateSearchRow(row.id, 'searchString', e.target.value)} placeholder='"irrigation" AND "IoT"' className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5 font-mono" readOnly={readOnly} /></td>
+                        <td className="px-2 py-1.5"><input type="text" value={row.hits} onChange={e => updateSearchRow(row.id, 'hits', e.target.value)} placeholder="0" className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5 text-center" readOnly={readOnly} /></td>
+                        {!readOnly && <td className="px-2 py-1.5 text-center"><button onClick={() => removeSearchRow(row.id)} className="text-gray-300 hover:text-red-400 transition-colors"><X className="w-3.5 h-3.5" /></button></td>}
+                      </tr>
                     ))}
-                  </div>
-                )}
+                  </tbody>
+                </table>
+                {!readOnly && <div className="px-3 py-2 border-t border-gray-100 bg-gray-50"><button onClick={addSearchRow} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130]"><Plus className="w-3.5 h-3.5" /> Add Row</button></div>}
               </div>
-            </div>
-          </section>
+            </section>
 
-          {/* 2. Search Strings and Databases */}
-          <section>
-            <SectionHeader num="2" title="Search Strings and Databases" required />
-            <div className="border border-gray-200 rounded-xl overflow-hidden">
-              <table className="w-full text-sm">
-                <thead className="bg-gray-50 border-b border-gray-200">
-                  <tr>
-                    <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500">Database</th>
-                    <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500">Search String</th>
-                    <th className="px-3 py-2 text-center text-xs font-semibold text-gray-500 w-20">Hits</th>
-                    {!readOnly && <th className="px-3 py-2 w-10" />}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {form.searchRows.map(row => (
-                    <tr key={row.id}>
-                      <td className="px-2 py-1.5"><input type="text" value={row.database} onChange={e => updateSearchRow(row.id, 'database', e.target.value)} placeholder="e.g. Google Patents" className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5" readOnly={readOnly} /></td>
-                      <td className="px-2 py-1.5"><input type="text" value={row.searchString} onChange={e => updateSearchRow(row.id, 'searchString', e.target.value)} placeholder='"irrigation" AND "IoT"' className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5 font-mono" readOnly={readOnly} /></td>
-                      <td className="px-2 py-1.5"><input type="text" value={row.hits} onChange={e => updateSearchRow(row.id, 'hits', e.target.value)} placeholder="0" className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5 text-center" readOnly={readOnly} /></td>
-                      {!readOnly && <td className="px-2 py-1.5 text-center"><button onClick={() => removeSearchRow(row.id)} className="text-gray-300 hover:text-red-400 transition-colors"><X className="w-3.5 h-3.5" /></button></td>}
+            {/* 3. Documents Considered Relevant */}
+            <section>
+              <SectionHeader num="3" title="Documents Considered Relevant" required />
+              <div className="space-y-3">
+                {form.docRows.map((row, idx) => (
+                  <div key={row.id} className="border border-gray-200 rounded-xl p-4 relative">
+                    {!readOnly && form.docRows.length > 1 && <button onClick={() => removeDocRow(row.id)} className="absolute top-3 right-3 text-gray-300 hover:text-red-400 transition-colors"><X className="w-3.5 h-3.5" /></button>}
+                    <p className="text-xs font-bold text-[#8d1436] mb-3">Document {idx + 1}</p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div><label className={labelCls}>Category<Req /></label><input type="text" value={row.category} onChange={e => updateDocRow(row.id, 'category', e.target.value)} placeholder="e.g. X, Y, A" className={inputCls} readOnly={readOnly} /></div>
+                      <div><label className={labelCls}>Publication Link</label><input type="text" value={row.pubLink} onChange={e => updateDocRow(row.id, 'pubLink', e.target.value)} placeholder="https://..." className={inputCls} readOnly={readOnly} /></div>
+                      <div className="col-span-2"><label className={labelCls}>Document Info<Req /></label><input type="text" value={row.docInfo} onChange={e => updateDocRow(row.id, 'docInfo', e.target.value)} placeholder="Author, title, patent no., date..." className={inputCls} readOnly={readOnly} /></div>
+                      <div className="col-span-2"><label className={labelCls}>Abstract / Relevant Excerpt<Req /></label><textarea value={row.abstract} onChange={e => updateDocRow(row.id, 'abstract', e.target.value)} rows={3} className={`${inputCls} resize-none`} readOnly={readOnly} /></div>
+                    </div>
+                  </div>
+                ))}
+                {!readOnly && <button onClick={addDocRow} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130] px-1"><Plus className="w-3.5 h-3.5" /> Add Document</button>}
+              </div>
+            </section>
+
+            {/* 4. Comparison of Technical Features */}
+            <section>
+              <SectionHeader num="4" title="Comparison of Technical Features" required />
+              {!readOnly && (
+                <div className="flex items-center gap-3 mb-3">
+                  <button onClick={addCompDoc} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130]"><Plus className="w-3.5 h-3.5" /> Add Document Column</button>
+                  {form.compDocLabels.length > 1 && <button onClick={removeLastCompDoc} className="flex items-center gap-1 text-xs text-red-500 font-semibold hover:text-red-700"><Minus className="w-3.5 h-3.5" /> Remove Last Column</button>}
+                </div>
+              )}
+              <div className="border border-gray-200 rounded-xl overflow-x-auto">
+                <table className="w-full text-sm min-w-[520px]">
+                  <thead className="bg-gray-50 border-b border-gray-200">
+                    <tr>
+                      <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 min-w-[150px]">Technical Feature</th>
+                      <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 min-w-[140px]">Present Invention</th>
+                      {form.compDocLabels.map(l => <th key={l} className="px-3 py-2 text-left text-xs font-semibold text-gray-500 min-w-[100px]">{l}</th>)}
+                      {!readOnly && <th className="px-3 py-2 w-10" />}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!readOnly && <div className="px-3 py-2 border-t border-gray-100 bg-gray-50"><button onClick={addSearchRow} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130]"><Plus className="w-3.5 h-3.5" /> Add Row</button></div>}
-            </div>
-          </section>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {form.compRows.map(row => (
+                      <tr key={row.id}>
+                        <td className="px-2 py-1.5"><input type="text" value={row.feature} onChange={e => updateCompRow(row.id, 'feature', e.target.value)} placeholder="Feature..." className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5" readOnly={readOnly} /></td>
+                        <td className="px-2 py-1.5"><input type="text" value={row.presentInvention} onChange={e => updateCompRow(row.id, 'presentInvention', e.target.value)} placeholder="Description" className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5" readOnly={readOnly} /></td>
+                        {form.compDocLabels.map(l => <td key={l} className="px-2 py-1.5"><input type="text" value={row.docValues[l] ?? ''} onChange={e => updateCompDocVal(row.id, l, e.target.value)} placeholder="Present / Absent" className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5" readOnly={readOnly} /></td>)}
+                        {!readOnly && <td className="px-2 py-1.5 text-center"><button onClick={() => removeCompRow(row.id)} className="text-gray-300 hover:text-red-400 transition-colors"><X className="w-3.5 h-3.5" /></button></td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!readOnly && <div className="px-3 py-2 border-t border-gray-100 bg-gray-50"><button onClick={addCompRow} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130]"><Plus className="w-3.5 h-3.5" /> Add Feature Row</button></div>}
+              </div>
+            </section>
 
-          {/* 3. Documents Considered Relevant */}
-          <section>
-            <SectionHeader num="3" title="Documents Considered Relevant" required />
-            <div className="space-y-3">
-              {form.docRows.map((row, idx) => (
-                <div key={row.id} className="border border-gray-200 rounded-xl p-4 relative">
-                  {!readOnly && form.docRows.length > 1 && <button onClick={() => removeDocRow(row.id)} className="absolute top-3 right-3 text-gray-300 hover:text-red-400 transition-colors"><X className="w-3.5 h-3.5" /></button>}
-                  <p className="text-xs font-bold text-[#8d1436] mb-3">Document {idx + 1}</p>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div><label className={labelCls}>Category<Req /></label><input type="text" value={row.category} onChange={e => updateDocRow(row.id, 'category', e.target.value)} placeholder="e.g. X, Y, A" className={inputCls} readOnly={readOnly} /></div>
-                    <div><label className={labelCls}>Publication Link</label><input type="text" value={row.pubLink} onChange={e => updateDocRow(row.id, 'pubLink', e.target.value)} placeholder="https://..." className={inputCls} readOnly={readOnly} /></div>
-                    <div className="col-span-2"><label className={labelCls}>Document Info<Req /></label><input type="text" value={row.docInfo} onChange={e => updateDocRow(row.id, 'docInfo', e.target.value)} placeholder="Author, title, patent no., date..." className={inputCls} readOnly={readOnly} /></div>
-                    <div className="col-span-2"><label className={labelCls}>Abstract / Relevant Excerpt<Req /></label><textarea value={row.abstract} onChange={e => updateDocRow(row.id, 'abstract', e.target.value)} rows={3} className={`${inputCls} resize-none`} readOnly={readOnly} /></div>
+            {/* 5. Recommendation */}
+            <section>
+              <SectionHeader num="5" title="Recommendation" required />
+              <div className="space-y-4">
+                <div>
+                  <label className={labelCls}>Recommendation Statement<Req /></label>
+                  <textarea value={form.recommendation} onChange={e => set('recommendation', e.target.value)} rows={4} placeholder="Overall recommendation based on prior art search findings..." className={`${inputCls} resize-none`} readOnly={readOnly} />
+                </div>
+                {([
+                  { key: 'novelty' as const, notesKey: 'noveltyNotes' as const, label: 'Novelty' },
+                  { key: 'inventiveness' as const, notesKey: 'inventivenessNotes' as const, label: 'Inventive Step / Originality' },
+                  { key: 'industrialApplicability' as const, notesKey: 'industrialApplicabilityNotes' as const, label: 'Industrial Applicability' },
+                ]).map(({ key, notesKey, label }) => (
+                  <div key={key} className="border border-gray-200 rounded-xl p-4">
+                    <div className="flex items-center justify-between mb-3">
+                      <p className="text-sm font-semibold text-gray-800">{label}{!readOnly && <span className="text-red-500 ml-0.5 text-xs">*</span>}</p>
+                      {!readOnly ? (
+                        <div className="flex gap-2">
+                          {(['yes', 'no'] as const).map(v => (
+                            <button key={v} onClick={() => set(key, v)} className={`px-3 py-1 text-xs font-semibold rounded-lg border transition-colors ${form[key] === v ? (v === 'yes' ? 'bg-green-100 border-green-400 text-green-800' : 'bg-red-100 border-red-400 text-red-800') : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>{v === 'yes' ? 'Yes' : 'No'}</button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${form[key] === 'yes' ? 'bg-green-100 text-green-700' : form[key] === 'no' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-500'}`}>{form[key] ? (form[key] === 'yes' ? 'Yes' : 'No') : 'Not set'}</span>
+                      )}
+                    </div>
+                    <input type="text" value={form[notesKey]} onChange={e => set(notesKey, e.target.value)} placeholder="Additional notes..." className={`${inputCls} text-xs`} readOnly={readOnly} />
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* 6. Certification */}
+            <section>
+              <SectionHeader num="6" title="Certification & Signatures" required />
+              <div className="grid grid-cols-2 gap-5">
+                <div className="border border-gray-200 rounded-xl p-4">
+                  <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-3">Search Conducted by{!readOnly && <span className="text-red-500 ml-0.5">*</span>}</p>
+                  <div className="space-y-3">
+                    <div><label className={labelCls}>Name<Req /></label><input type="text" value={form.conductedBy} onChange={e => set('conductedBy', e.target.value)} placeholder="Case Handler name" className={inputCls} readOnly={readOnly} /></div>
+                    <div><label className={labelCls}>Date<Req /></label><input type="date" value={form.conductedDate} onChange={e => set('conductedDate', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
                   </div>
                 </div>
-              ))}
-              {!readOnly && <button onClick={addDocRow} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130] px-1"><Plus className="w-3.5 h-3.5" /> Add Document</button>}
-            </div>
-          </section>
-
-          {/* 4. Comparison of Technical Features */}
-          <section>
-            <SectionHeader num="4" title="Comparison of Technical Features" required />
-            {!readOnly && (
-              <div className="flex items-center gap-3 mb-3">
-                <button onClick={addCompDoc} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130]"><Plus className="w-3.5 h-3.5" /> Add Document Column</button>
-                {form.compDocLabels.length > 1 && <button onClick={removeLastCompDoc} className="flex items-center gap-1 text-xs text-red-500 font-semibold hover:text-red-700"><Minus className="w-3.5 h-3.5" /> Remove Last Column</button>}
-              </div>
-            )}
-            <div className="border border-gray-200 rounded-xl overflow-x-auto">
-              <table className="w-full text-sm min-w-[520px]">
-                <thead className="bg-gray-50 border-b border-gray-200">
-                  <tr>
-                    <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 min-w-[150px]">Technical Feature</th>
-                    <th className="px-3 py-2 text-left text-xs font-semibold text-gray-500 min-w-[140px]">Present Invention</th>
-                    {form.compDocLabels.map(l => <th key={l} className="px-3 py-2 text-left text-xs font-semibold text-gray-500 min-w-[100px]">{l}</th>)}
-                    {!readOnly && <th className="px-3 py-2 w-10" />}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {form.compRows.map(row => (
-                    <tr key={row.id}>
-                      <td className="px-2 py-1.5"><input type="text" value={row.feature} onChange={e => updateCompRow(row.id, 'feature', e.target.value)} placeholder="Feature..." className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5" readOnly={readOnly} /></td>
-                      <td className="px-2 py-1.5"><input type="text" value={row.presentInvention} onChange={e => updateCompRow(row.id, 'presentInvention', e.target.value)} placeholder="Description" className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5" readOnly={readOnly} /></td>
-                      {form.compDocLabels.map(l => <td key={l} className="px-2 py-1.5"><input type="text" value={row.docValues[l] ?? ''} onChange={e => updateCompDocVal(row.id, l, e.target.value)} placeholder="Present / Absent" className="w-full text-sm border-0 outline-none bg-transparent focus:ring-1 focus:ring-[#8d1436]/30 rounded px-1 py-0.5" readOnly={readOnly} /></td>)}
-                      {!readOnly && <td className="px-2 py-1.5 text-center"><button onClick={() => removeCompRow(row.id)} className="text-gray-300 hover:text-red-400 transition-colors"><X className="w-3.5 h-3.5" /></button></td>}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!readOnly && <div className="px-3 py-2 border-t border-gray-100 bg-gray-50"><button onClick={addCompRow} className="flex items-center gap-1 text-xs text-[#8d1436] font-semibold hover:text-[#7a1130]"><Plus className="w-3.5 h-3.5" /> Add Feature Row</button></div>}
-            </div>
-          </section>
-
-          {/* 5. Recommendation */}
-          <section>
-            <SectionHeader num="5" title="Recommendation" required />
-            <div className="space-y-4">
-              <div>
-                <label className={labelCls}>Recommendation Statement<Req /></label>
-                <textarea value={form.recommendation} onChange={e => set('recommendation', e.target.value)} rows={4} placeholder="Overall recommendation based on prior art search findings..." className={`${inputCls} resize-none`} readOnly={readOnly} />
-              </div>
-              {([
-                { key: 'novelty' as const, notesKey: 'noveltyNotes' as const, label: 'Novelty' },
-                { key: 'inventiveness' as const, notesKey: 'inventivenessNotes' as const, label: 'Inventive Step / Originality' },
-                { key: 'industrialApplicability' as const, notesKey: 'industrialApplicabilityNotes' as const, label: 'Industrial Applicability' },
-              ]).map(({ key, notesKey, label }) => (
-                <div key={key} className="border border-gray-200 rounded-xl p-4">
-                  <div className="flex items-center justify-between mb-3">
-                    <p className="text-sm font-semibold text-gray-800">{label}{!readOnly && <span className="text-red-500 ml-0.5 text-xs">*</span>}</p>
-                    {!readOnly ? (
-                      <div className="flex gap-2">
-                        {(['yes', 'no'] as const).map(v => (
-                          <button key={v} onClick={() => set(key, v)} className={`px-3 py-1 text-xs font-semibold rounded-lg border transition-colors ${form[key] === v ? (v === 'yes' ? 'bg-green-100 border-green-400 text-green-800' : 'bg-red-100 border-red-400 text-red-800') : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>{v === 'yes' ? 'Yes' : 'No'}</button>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${form[key] === 'yes' ? 'bg-green-100 text-green-700' : form[key] === 'no' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-500'}`}>{form[key] ? (form[key] === 'yes' ? 'Yes' : 'No') : 'Not set'}</span>
-                    )}
+                <div className="border border-gray-200 rounded-xl p-4">
+                  <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-3">Search Reviewed by</p>
+                  <div className="space-y-3">
+                    <div><label className={labelCls}>Name</label><input type="text" value={form.reviewedBy} onChange={e => set('reviewedBy', e.target.value)} placeholder="Reviewer / Admin name" className={inputCls} readOnly={readOnly} /></div>
+                    <div><label className={labelCls}>Date</label><input type="date" value={form.reviewedDate} onChange={e => set('reviewedDate', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
                   </div>
-                  <input type="text" value={form[notesKey]} onChange={e => set(notesKey, e.target.value)} placeholder="Additional notes..." className={`${inputCls} text-xs`} readOnly={readOnly} />
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* 6. Certification */}
-          <section>
-            <SectionHeader num="6" title="Certification & Signatures" required />
-            <div className="grid grid-cols-2 gap-5">
-              <div className="border border-gray-200 rounded-xl p-4">
-                <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-3">Search Conducted by{!readOnly && <span className="text-red-500 ml-0.5">*</span>}</p>
-                <div className="space-y-3">
-                  <div><label className={labelCls}>Name<Req /></label><input type="text" value={form.conductedBy} onChange={e => set('conductedBy', e.target.value)} placeholder="Case Handler name" className={inputCls} readOnly={readOnly} /></div>
-                  <div><label className={labelCls}>Date<Req /></label><input type="date" value={form.conductedDate} onChange={e => set('conductedDate', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
                 </div>
               </div>
-              <div className="border border-gray-200 rounded-xl p-4">
-                <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-3">Search Reviewed by</p>
-                <div className="space-y-3">
-                  <div><label className={labelCls}>Name</label><input type="text" value={form.reviewedBy} onChange={e => set('reviewedBy', e.target.value)} placeholder="Reviewer / Admin name" className={inputCls} readOnly={readOnly} /></div>
-                  <div><label className={labelCls}>Date</label><input type="date" value={form.reviewedDate} onChange={e => set('reviewedDate', e.target.value)} className={inputCls} readOnly={readOnly} /></div>
-                </div>
-              </div>
-            </div>
-          </section>
+            </section>
 
-        </div>
-
-        {/* Pending approval notice */}
-        {form.status === 'pending_approval' && (
-          <div className="flex-shrink-0 px-6 py-3 bg-blue-50 border-t border-blue-200 flex items-center gap-3">
-            <ClipboardList className="w-4 h-4 text-blue-600 flex-shrink-0" />
-            <p className="text-xs text-blue-800 flex-1">This report has been submitted for Admin approval. You cannot edit it until it is reviewed. Once approved, you may complete the Prior Art Search step.</p>
-            {!readOnly && <button onClick={() => setPasConfirm({ title: 'Recall Draft', message: 'Recall this PAS Report from Admin review? It will revert to Draft status and you can make further edits.', onConfirm: () => { onSave(case_.id, { ...form, status: 'draft' }); setPasConfirm(null); } })} className="text-xs font-semibold text-blue-700 border border-blue-300 bg-white rounded-lg px-3 py-1.5 hover:bg-blue-50 flex-shrink-0">Recall Draft</button>}
           </div>
-        )}
 
-        {/* Validation error banner */}
-        {validationErrors.length > 0 && (
-          <div className="flex-shrink-0 px-6 py-3 bg-red-50 border-t border-red-200">
-            <p className="text-xs font-semibold text-red-700 mb-1">Please fill in all required fields before submitting:</p>
-            <ul className="list-disc list-inside space-y-0.5">
-              {validationErrors.map(e => <li key={e} className="text-xs text-red-600">{e}</li>)}
-            </ul>
-          </div>
-        )}
-
-        {/* Footer */}
-        <div className="flex-shrink-0 px-6 py-4 border-t border-gray-200 bg-gray-50 flex items-center justify-between gap-3">
-          {!readOnly && form.status !== 'pending_approval' ? (
-            <>
-              <p className="text-xs text-gray-400">Fields marked <span className="text-red-500 font-semibold">*</span> are required. Save as draft to continue later.</p>
-              <div className="flex gap-2">
-                <button onClick={onClose} className="px-4 py-2 text-sm text-gray-600 border border-gray-300 bg-white rounded-lg hover:bg-gray-50">Cancel</button>
-                <button onClick={() => { onSave(case_.id, { ...form, status: 'draft' }); onClose(); }} className="px-4 py-2 text-sm font-semibold bg-gray-700 text-white rounded-lg hover:bg-gray-800">Save Draft</button>
-                <button onClick={() => {
-                  const errors = validatePASReport(form);
-                  if (errors.length > 0) { setValidationErrors(errors); return; }
-                  setValidationErrors([]);
-                  setPasConfirm({ title: 'Submit for Approval', message: 'Submit this PAS Report to the Admin for review and approval? You will not be able to edit it until Admin acts on it.', onConfirm: () => { onSave(case_.id, { ...form, status: 'pending_approval' }); setPasConfirm(null); onClose(); } });
-                }} className="px-4 py-2 text-sm font-semibold bg-[#8d1436] text-white rounded-lg hover:bg-[#7a1130]">Submit for Approval</button>
-              </div>
-            </>
-          ) : (
-            <div className="flex-1 flex items-center justify-between gap-3">
-              <button onClick={() => downloadPASReport(form, case_.title)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-semibold border border-[#8d1436]/30 text-[#8d1436] bg-white rounded-lg hover:bg-[#fdf0f3] transition-colors">
-                <Download className="w-4 h-4" /> Download Report
-              </button>
-              <button onClick={onClose} className="px-4 py-2 text-sm font-semibold bg-[#8d1436] text-white rounded-lg hover:bg-[#7a1130]">Close</button>
+          {/* Pending approval notice */}
+          {form.status === 'pending_approval' && (
+            <div className="flex-shrink-0 px-6 py-3 bg-blue-50 border-t border-blue-200 flex items-center gap-3">
+              <ClipboardList className="w-4 h-4 text-blue-600 flex-shrink-0" />
+              <p className="text-xs text-blue-800 flex-1">This report has been submitted for Admin approval. You cannot edit it until it is reviewed. Once approved, you may complete the Prior Art Search step.</p>
+              {!readOnly && <button onClick={() => setPasConfirm({ title: 'Recall Draft', message: 'Recall this PAS Report from Admin review? It will revert to Draft status and you can make further edits.', onConfirm: () => { onSave(case_.id, { ...form, status: 'draft' }); setPasConfirm(null); } })} className="text-xs font-semibold text-blue-700 border border-blue-300 bg-white rounded-lg px-3 py-1.5 hover:bg-blue-50 flex-shrink-0">Recall Draft</button>}
             </div>
           )}
+
+          {/* Validation error banner */}
+          {validationErrors.length > 0 && (
+            <div className="flex-shrink-0 px-6 py-3 bg-red-50 border-t border-red-200">
+              <p className="text-xs font-semibold text-red-700 mb-1">Please fill in all required fields before submitting:</p>
+              <ul className="list-disc list-inside space-y-0.5">
+                {validationErrors.map(e => <li key={e} className="text-xs text-red-600">{e}</li>)}
+              </ul>
+            </div>
+          )}
+
+          {/* Footer */}
+          <div className="flex-shrink-0 px-6 py-4 border-t border-gray-200 bg-gray-50 flex items-center justify-between gap-3">
+            {!readOnly && form.status !== 'pending_approval' ? (
+              <>
+                <p className="text-xs text-gray-400">Fields marked <span className="text-red-500 font-semibold">*</span> are required. Save as draft to continue later.</p>
+                <div className="flex gap-2">
+                  <button onClick={onClose} className="px-4 py-2 text-sm text-gray-600 border border-gray-300 bg-white rounded-lg hover:bg-gray-50">Cancel</button>
+                  <button onClick={() => { onSave(case_.id, { ...form, status: 'draft' }); onClose(); }} className="px-4 py-2 text-sm font-semibold bg-gray-700 text-white rounded-lg hover:bg-gray-800">Save Draft</button>
+                  <button onClick={() => {
+                    const errors = validatePASReport(form);
+                    if (errors.length > 0) { setValidationErrors(errors); return; }
+                    setValidationErrors([]);
+                    setPasConfirm({ title: 'Submit for Approval', message: 'Submit this PAS Report to the Admin for review and approval? You will not be able to edit it until Admin acts on it.', onConfirm: () => { onSave(case_.id, { ...form, status: 'pending_approval' }); setPasConfirm(null); onClose(); } });
+                  }} className="px-4 py-2 text-sm font-semibold bg-[#8d1436] text-white rounded-lg hover:bg-[#7a1130]">Submit for Approval</button>
+                </div>
+              </>
+            ) : (
+              <div className="flex-1 flex items-center justify-between gap-3">
+                <button onClick={() => downloadPASReport(form, case_.title)} className="flex items-center gap-1.5 px-4 py-2 text-sm font-semibold border border-[#8d1436]/30 text-[#8d1436] bg-white rounded-lg hover:bg-[#fdf0f3] transition-colors">
+                  <Download className="w-4 h-4" /> Download Report
+                </button>
+                <button onClick={onClose} className="px-4 py-2 text-sm font-semibold bg-[#8d1436] text-white rounded-lg hover:bg-[#7a1130]">Close</button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
-    </div>
-    {pasConfirm && (
-      <ConfirmDialog
-        title={pasConfirm.title}
-        message={pasConfirm.message}
-        confirmLabel={pasConfirm.title}
-        onConfirm={pasConfirm.onConfirm}
-        onCancel={() => setPasConfirm(null)}
-      />
-    )}
+      {pasConfirm && (
+        <ConfirmDialog
+          title={pasConfirm.title}
+          message={pasConfirm.message}
+          confirmLabel={pasConfirm.title}
+          onConfirm={pasConfirm.onConfirm}
+          onCancel={() => setPasConfirm(null)}
+        />
+      )}
     </>
   );
 }
@@ -668,42 +684,127 @@ export default function CHPreProtectionDashboard() {
   const [cases, setCases] = useState<CHCase[]>([]);
   const [loadingCases, setLoadingCases] = useState(true);
 
-  useEffect(() => {
-    async function loadHandlerCases() {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        let query = supabase.from('ip_cases').select('*').eq('current_stage', 'Pre-Protection').order('created_at', { ascending: false });
-        if (user) {
-          query = query.or(`assigned_handler_id.eq.${user.id},assigned_handler_id.is.null`);
-        }
-        const { data } = await query;
-        if (data && data.length > 0) {
-          const mapped: CHCase[] = data.map((c) => ({
-            id: c.ttbdo_app_no || c.id,
-            title: c.title,
-            description: c.title,
-            ipType: c.ip_type as IPType,
-            dateDisclosed: c.created_at ? c.created_at.split('T')[0] : '2026-05-01',
-            inventorName: 'UPLB Inventor',
-            college: 'University of the Philippines Los Baños',
-            department: 'TTBDO',
-            fundingAgency: 'TTBDO Fund',
-            contactEmail: 'inventor@up.edu.ph',
-            currentStep: 2,
-            deadline: c.due_date || '2026-11-30',
-          }));
-          setCases(mapped);
-        } else {
-          setCases([]);
-        }
-      } catch (err) {
-        console.warn('Live handler cases error:', err);
-      } finally {
-        setLoadingCases(false);
+  const loadHandlerCases = useCallback(async () => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        setCases([]);
+        return;
       }
+      // Strict scoping: only Pre-Protection cases explicitly assigned to this Case Handler
+      const { data } = await supabase
+        .from('ip_cases')
+        .select('*')
+        .eq('current_stage', 'Pre-Protection')
+        .eq('assigned_handler_id', user.id)
+        .order('created_at', { ascending: false });
+
+      if (data && data.length > 0) {
+        const caseIds = data.map(c => c.id);
+        const applicantIds = data.map(c => c.applicant_id).filter(Boolean);
+        const [applicantMap, { data: discRows }, { data: progRows }, { data: pasRows }, remarksMap, threadsMap] = await Promise.all([
+          fetchApplicantProfileMap(applicantIds),
+          supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds),
+          supabase.from('case_progress').select('case_id, step_index, is_completed').in('case_id', caseIds),
+          supabase.from('pas_reports').select('*').in('case_id', caseIds),
+          fetchRemarksForCases(caseIds),
+          fetchResponseThreadsForCases(caseIds),
+        ]);
+        const discMap: Record<string, any> = {};
+        discRows?.forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+        const progMap: Record<string, number> = {};
+        progRows?.forEach(p => {
+          if (p.is_completed) progMap[p.case_id] = Math.max(progMap[p.case_id] || 0, p.step_index || 0);
+        });
+
+        const livePasMap: Record<string, PASReportData> = {};
+        pasRows?.forEach(pr => {
+          const matched = data.find(c => c.id === pr.case_id);
+          if (!matched) return;
+          const key = matched.ttbdo_app_no || matched.id;
+          const normYN = (v: unknown): 'yes' | 'no' | '' => (v === 'yes' || v === 'no' ? v : '');
+          livePasMap[key] = {
+            university: pr.university || pr.content?.university || 'University of the Philippines Los Baños',
+            researchers: pr.researchers || pr.content?.researchers || '',
+            title: pr.content?.title || matched.title,
+            dateOfResearch: pr.content?.dateOfResearch || '',
+            abstract: pr.abstract || pr.content?.abstract || '',
+            keywords: pr.keywords || pr.content?.keywords || '',
+            ipcEntries: pr.content?.ipcEntries || [],
+            searchRows: pr.content?.searchRows || [],
+            docRows: pr.content?.docRows || [],
+            compDocLabels: pr.content?.compDocLabels || [],
+            compRows: pr.content?.compRows || [],
+            novelty: normYN(pr.novelty || pr.content?.novelty),
+            noveltyNotes: pr.novelty_notes || pr.content?.noveltyNotes || '',
+            inventiveness: normYN(pr.inventiveness || pr.content?.inventiveness),
+            inventivenessNotes: pr.inventiveness_notes || pr.content?.inventivenessNotes || '',
+            industrialApplicability: normYN(pr.industrial_applicability || pr.content?.industrialApplicability),
+            industrialApplicabilityNotes: pr.industrial_applicability_notes || pr.content?.industrialApplicabilityNotes || '',
+            recommendation: pr.recommendation || pr.content?.recommendation || '',
+            conductedBy: pr.content?.conductedBy || '',
+            conductedDate: pr.conducted_date || pr.content?.conductedDate || '',
+            reviewedBy: pr.content?.reviewedBy || '',
+            reviewedDate: pr.reviewed_date || pr.content?.reviewedDate || '',
+            status: pr.status || 'draft',
+          };
+        });
+        setPasReports(prev => ({ ...prev, ...livePasMap }));
+
+        const mapped: CHCase[] = data.map((c) => {
+          const fd = discMap[c.id] || {};
+          const details = resolveConsistentCaseDetails(c, fd, c.applicant_id ? applicantMap[c.applicant_id] : null);
+          return {
+            id: c.ttbdo_app_no || c.id,
+            dbId: c.id,
+            title: c.title,
+            description: details.description,
+            ipType: c.ip_type as IPType,
+            dateDisclosed: details.dateDisclosed,
+            publicDisclosureDate: details.publicDisclosureDate,
+            inventorName: details.inventorName,
+            college: details.college,
+            department: details.department,
+            fundingAgency: details.fundingAgency,
+            contactEmail: details.contactEmail,
+            currentStep: progMap[c.id] || 2,
+            deadline: c.due_date || undefined,
+            folderLink: details.folderLink,
+            secondaryInventors: details.secondaryInventors,
+            unifiedRemarks: remarksMap[c.id] || [],
+            responseRequests: threadsMap[c.id] || [],
+          };
+        });
+        setCases(mapped);
+        setRemarksCase(prev => (prev ? mapped.find(c => c.id === prev.id) ?? prev : null));
+        setRespReqCase(prev => (prev ? mapped.find(c => c.id === prev.id) ?? prev : null));
+      } else {
+        setCases([]);
+      }
+    } catch (err) {
+      console.warn('Live handler cases error:', err);
+    } finally {
+      setLoadingCases(false);
     }
-    loadHandlerCases();
   }, []);
+
+  useEffect(() => {
+    loadHandlerCases();
+    const onFocus = () => { loadHandlerCases(); };
+    window.addEventListener('focus', onFocus);
+    const channel = supabase
+      .channel('ch_pre_protection_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ip_cases' }, () => { loadHandlerCases(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_remarks' }, () => { loadHandlerCases(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_threads' }, () => { loadHandlerCases(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pas_reports' }, () => { loadHandlerCases(); })
+      .subscribe();
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      supabase.removeChannel(channel);
+    };
+  }, [loadHandlerCases]);
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('All');
   const [filterProgress, setFilterProgress] = useState<'All' | 'Ongoing' | 'Completed'>('All');
@@ -738,21 +839,41 @@ export default function CHPreProtectionDashboard() {
     setPasReports(updated);
     savePasReports(updated);
     try {
+      const target = cases.find(c => c.id === caseId);
       const { data: { user } } = await supabase.auth.getUser();
-      await supabase.from('pas_reports').upsert({
+      if (!target?.dbId) return;
+
+      const payload = {
+        case_id: target.dbId,
         status: data.status,
         content: data,
         university: data.university,
         researchers: data.researchers,
         abstract: data.abstract,
         novelty: data.novelty,
+        novelty_notes: data.noveltyNotes,
         inventiveness: data.inventiveness,
+        inventiveness_notes: data.inventivenessNotes,
         industrial_applicability: data.industrialApplicability,
+        industrial_applicability_notes: data.industrialApplicabilityNotes,
         recommendation: data.recommendation,
         handler_id: user?.id || null,
         conducted_by: user?.id || null,
         conducted_date: new Date().toISOString().split('T')[0],
-      });
+        updated_at: new Date().toISOString(),
+      };
+
+      const { data: existing } = await supabase
+        .from('pas_reports')
+        .select('id')
+        .eq('case_id', target.dbId)
+        .maybeSingle();
+
+      if (existing?.id) {
+        await supabase.from('pas_reports').update(payload).eq('id', existing.id);
+      } else {
+        await supabase.from('pas_reports').insert(payload);
+      }
     } catch (e) {
       console.warn('PAS report sync notice:', e);
     }
@@ -781,36 +902,76 @@ export default function CHPreProtectionDashboard() {
   const todayCases = filteredCases.filter(c => isToday(c.deadline));
 
   const update = (id: string, patch: Partial<CHCase>) => setCases(prev => prev.map(c => c.id === id ? { ...c, ...patch } : c));
-  const handleSaveFolder = (id: string, link: string) => update(id, { folderLink: link });
+  const handleSaveFolder = (id: string, link: string) => {
+    update(id, { folderLink: link });
+    const target = cases.find(c => c.id === id);
+    if (target?.dbId) persistCaseFolderLink(target.dbId, link);
+  };
   const handleAttachFiles = (id: string, files: AttachedFile[]) => update(id, { attachedFiles: files });
-  const handleAddRemark = (id: string, remark: UnifiedRemark) => {
-    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), remark] } : c));
-    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), remark] } : null);
+  const handleAddRemark = async (id: string, remark: UnifiedRemark) => {
+    const target = cases.find(c => c.id === id);
+    const saved = target?.dbId
+      ? await createCaseRemark(target.dbId, 'handler', remark.text, remark.attachmentName)
+      : null;
+    const finalRemark = saved ? { ...saved, fileUrl: remark.fileUrl } : remark;
+    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), finalRemark] } : c));
+    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), finalRemark] } : null);
   };
   const handleMarkResolved = (id: string, remarkId: string) => {
-    const patch = (c: CHCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true } : r) });
+    markCaseRemarkResolved(remarkId);
+    const patch = (c: CHCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
   const handleMarkRead = (id: string, remarkId: string) => {
+    markCaseRemarkRead(remarkId);
     const patch = (c: CHCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
-  const handleAddReply = (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
-    const patch = (c: CHCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), reply] } : r) });
+  const handleAddReply = async (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
+    const target = cases.find(c => c.id === id);
+    const saved = target?.dbId
+      ? await replyToCaseRemark(target.dbId, remarkId, 'handler', reply.text, reply.attachmentName)
+      : null;
+    const finalReply = saved ? { ...saved, fileUrl: reply.fileUrl } : reply;
+    const patch = (c: CHCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), finalReply] } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
-  const handleCompleteStep = (id: string, ipophlNo?: string) => {
-    setCases(prev => prev.map(c => c.id === id ? { ...c, currentStep: c.currentStep + 1, ...(ipophlNo ? { applicationNo: ipophlNo } : {}) } : c));
-    const c = cases.find(c => c.id === id);
-    if (c && c.currentStep === 2 && (c.ipType === 'Patent' || c.ipType === 'Utility Model' || c.ipType === 'Industrial Design')) {
-      setPasReports(prev => {
-        const updated = { ...prev, [id]: { ...(prev[id] ?? makePASReportData(c)), status: 'approved' as const } };
-        savePasReports(updated);
-        return updated;
-      });
+  const handleCompleteStep = async (id: string, ipophlNo?: string) => {
+    const c = cases.find(item => item.id === id);
+    if (!c) return;
+    const stepsForType = STEPS[c.ipType] || STEPS.Patent;
+    const nextStep = c.currentStep + 1;
+    const completedStepName = stepsForType[c.currentStep]?.positive || `Step ${nextStep}`;
+    const isFinalFiling = nextStep >= stepsForType.length;
+
+    setCases(prev => prev.map(item => item.id === id ? { ...item, currentStep: nextStep, ...(ipophlNo ? { applicationNo: ipophlNo } : {}) } : item));
+
+    if (c.dbId) {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        await supabase.from('case_progress').insert({
+          case_id: c.dbId,
+          stage: isFinalFiling ? 'Prosecution' : 'Pre-Protection',
+          step_name: completedStepName,
+          step_index: nextStep,
+          is_completed: true,
+          completed_at: new Date().toISOString(),
+          updated_by: user?.id || null,
+        });
+
+        if (isFinalFiling) {
+          await supabase.from('ip_cases').update({
+            current_stage: 'Prosecution',
+            ipophl_app_no: ipophlNo || null,
+            updated_at: new Date().toISOString(),
+          }).eq('id', c.dbId);
+        }
+      } catch (err) {
+        console.warn('Step completion sync notice:', err);
+      }
     }
   };
   const handleRequestExtension = (id: string, reason: string) => {
@@ -821,22 +982,52 @@ export default function CHPreProtectionDashboard() {
       unifiedRemarks: [...existing, { id: `ext-${Date.now()}`, author: chName, role: 'handler' as const, text: `Extension request: ${reason}`, date: new Date().toISOString(), read: false, resolved: false }],
     });
   };
-  const handleSendRespReq = (caseId: string, message: string, attachmentName?: string) => {
-    const newReq: ResponseRequest = { id: `rr-${Date.now()}`, message, attachmentName, requestDate: new Date().toISOString(), status: 'pending', thread: [] };
-    setCases(prev => prev.map(c => c.id === caseId ? { ...c, responseRequests: [...(c.responseRequests ?? []), newReq] } : c));
+  const handleSendRespReq = async (caseId: string, message: string, attachmentName?: string) => {
+    const target = cases.find(c => c.id === caseId);
+    const saved = target?.dbId
+      ? await createResponseRequest(target.dbId, message, attachmentName)
+      : null;
+    const newReq: ResponseRequest = saved ?? {
+      id: `rr-${Date.now()}`,
+      message,
+      attachmentName,
+      requestDate: new Date().toISOString(),
+      status: 'pending',
+      thread: [],
+    };
+    const applyPatch = (c: CHCase): CHCase => ({ ...c, responseRequests: [...(c.responseRequests ?? []), newReq] });
+    setCases(prev => prev.map(c => (c.id === caseId ? applyPatch(c) : c)));
+    setRespReqCase(prev => (prev && prev.id === caseId ? applyPatch(prev) : prev));
   };
-  const handleThreadReply = (caseId: string, rrId: string, text: string, attachmentName?: string) => {
-    const reply: ResponseReply = { id: `rpl-${Date.now()}`, author: 'handler', text, date: new Date().toISOString(), attachmentName };
-    setCases(prev => prev.map(c => c.id === caseId ? {
+  const handleThreadReply = async (caseId: string, rrId: string, text: string, attachmentName?: string) => {
+    const target = cases.find(c => c.id === caseId);
+    const saved = target?.dbId
+      ? await replyToResponseThread(target.dbId, rrId, 'handler', text, attachmentName)
+      : null;
+    const reply: ResponseReply = saved ?? {
+      id: `rpl-${Date.now()}`,
+      author: 'handler',
+      text,
+      date: new Date().toISOString(),
+      attachmentName,
+    };
+    const applyPatch = (c: CHCase): CHCase => ({
       ...c,
-      responseRequests: (c.responseRequests ?? []).map(r => r.id === rrId ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), reply] } : r),
-    } : c));
+      responseRequests: (c.responseRequests ?? []).map(r =>
+        r.id === rrId ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), reply] } : r
+      ),
+    });
+    setCases(prev => prev.map(c => (c.id === caseId ? applyPatch(c) : c)));
+    setRespReqCase(prev => (prev && prev.id === caseId ? applyPatch(prev) : prev));
   };
-  const handleCloseThread = (caseId: string, rrId: string) => {
-    setCases(prev => prev.map(c => c.id === caseId ? {
+  const handleCloseThread = async (caseId: string, rrId: string) => {
+    await closeResponseThread(rrId);
+    const applyPatch = (c: CHCase): CHCase => ({
       ...c,
-      responseRequests: (c.responseRequests ?? []).map(r => r.id === rrId ? { ...r, status: 'closed' as const } : r),
-    } : c));
+      responseRequests: (c.responseRequests ?? []).map(r => (r.id === rrId ? { ...r, status: 'closed' as const } : r)),
+    });
+    setCases(prev => prev.map(c => (c.id === caseId ? applyPatch(c) : c)));
+    setRespReqCase(prev => (prev && prev.id === caseId ? applyPatch(prev) : prev));
   };
 
   const hasPendingRR = (c: CHCase) => (c.responseRequests ?? []).some(r => r.status === 'pending' || r.status === 'active');
@@ -1016,22 +1207,22 @@ export default function CHPreProtectionDashboard() {
                               </div>
                             </div>
                             <div className="flex items-center gap-2 flex-wrap">
-                            {!isComplete && (
-                              <button onClick={() => setStepModal({ case_, stepName: activeStep?.positive ?? 'Current Step' })}
-                                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#8d1436] text-white text-xs font-semibold rounded-lg hover:bg-[#7a1130] transition-colors">
-                                <Check className="w-3.5 h-3.5" /> Complete Step
-                              </button>
-                            )}
-                            {(case_.ipType === 'Patent' || case_.ipType === 'Utility Model' || case_.ipType === 'Industrial Design') && !isComplete && case_.currentStep === 2 && pasReports[case_.id]?.status !== 'approved' && (
-                              <button onClick={() => setPasReportModal({ case_, readOnly: false })} className={`flex items-center gap-1.5 px-3 py-1.5 border rounded-lg text-xs font-semibold transition-colors ${pasReports[case_.id] ? 'bg-[#fdf0f3] border-[#8d1436]/30 text-[#8d1436]' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
-                                <ClipboardList className="w-3.5 h-3.5" />{pasReports[case_.id] ? 'Edit PAS Report' : 'Fill PAS Report'}
-                              </button>
-                            )}
-                            {(case_.ipType === 'Patent' || case_.ipType === 'Utility Model' || case_.ipType === 'Industrial Design') && pasReports[case_.id] && (
-                              <button onClick={() => setPasReportModal({ case_, readOnly: true })} className={`flex items-center gap-1.5 px-3 py-1.5 border rounded-lg text-xs font-semibold transition-colors ${pasReports[case_.id]?.status === 'approved' ? 'bg-green-50 border-green-300 text-green-700 hover:bg-green-100' : pasReports[case_.id]?.status === 'pending_approval' ? 'bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
-                                <Eye className="w-3.5 h-3.5" /> View PAS Report
-                              </button>
-                            )}
+                              {!isComplete && (
+                                <button onClick={() => setStepModal({ case_, stepName: activeStep?.positive ?? 'Current Step' })}
+                                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#8d1436] text-white text-xs font-semibold rounded-lg hover:bg-[#7a1130] transition-colors">
+                                  <Check className="w-3.5 h-3.5" /> Complete Step
+                                </button>
+                              )}
+                              {(case_.ipType === 'Patent' || case_.ipType === 'Utility Model' || case_.ipType === 'Industrial Design') && !isComplete && case_.currentStep === 2 && pasReports[case_.id]?.status !== 'approved' && (
+                                <button onClick={() => setPasReportModal({ case_, readOnly: false })} className={`flex items-center gap-1.5 px-3 py-1.5 border rounded-lg text-xs font-semibold transition-colors ${pasReports[case_.id] ? 'bg-[#fdf0f3] border-[#8d1436]/30 text-[#8d1436]' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
+                                  <ClipboardList className="w-3.5 h-3.5" />{pasReports[case_.id] ? 'Edit PAS Report' : 'Fill PAS Report'}
+                                </button>
+                              )}
+                              {(case_.ipType === 'Patent' || case_.ipType === 'Utility Model' || case_.ipType === 'Industrial Design') && pasReports[case_.id] && (
+                                <button onClick={() => setPasReportModal({ case_, readOnly: true })} className={`flex items-center gap-1.5 px-3 py-1.5 border rounded-lg text-xs font-semibold transition-colors ${pasReports[case_.id]?.status === 'approved' ? 'bg-green-50 border-green-300 text-green-700 hover:bg-green-100' : pasReports[case_.id]?.status === 'pending_approval' ? 'bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
+                                  <Eye className="w-3.5 h-3.5" /> View PAS Report
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1091,6 +1282,36 @@ export default function CHPreProtectionDashboard() {
                       </div>
                     );
                   })()}
+                  {/* PAS Report Approved note banner for Case Handler */}
+                  {pasReports[case_.id]?.status === 'approved' && (
+                    <div className="bg-green-50 border-b border-green-200 px-8 py-3 flex items-center gap-2.5">
+                      <CheckCircle2 className="w-4 h-4 text-green-600 flex-shrink-0" />
+                      <p className="text-xs text-green-900 font-medium flex-1">
+                        <span className="font-bold">PAS Report Approved:</span> Your Prior Art Search report has been approved by Admin. You may now complete this step and proceed to drafting.
+                      </p>
+                      <button
+                        onClick={() => setPasReportModal({ case_, readOnly: true })}
+                        className="case-card-btn flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-green-700 bg-green-100 border border-green-300 rounded-lg hover:bg-green-200"
+                      >
+                        <ClipboardList className="w-3 h-3" /> View Approved PAS
+                      </button>
+                    </div>
+                  )}
+                  {/* PAS Report Pending Approval note banner for Case Handler */}
+                  {pasReports[case_.id]?.status === 'pending_approval' && (
+                    <div className="bg-blue-50 border-b border-blue-200 px-8 py-2.5 flex items-center gap-2.5">
+                      <ClipboardList className="w-4 h-4 text-blue-600 flex-shrink-0" />
+                      <p className="text-xs text-blue-900 font-medium flex-1">
+                        <span className="font-bold">PAS Submitted for Approval:</span> Your Prior Art Search report is currently awaiting Admin/OIC review.
+                      </p>
+                      <button
+                        onClick={() => setPasReportModal({ case_, readOnly: true })}
+                        className="case-card-btn flex-shrink-0 flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-blue-700 bg-blue-100 border border-blue-300 rounded-lg hover:bg-blue-200"
+                      >
+                        <ClipboardList className="w-3 h-3" /> View PAS
+                      </button>
+                    </div>
+                  )}
                   {/* Admin remarks banner */}
                   {adminWarn && (
                     <div className="bg-amber-50 border-b border-amber-200 px-8 py-3 flex items-start gap-2.5">
@@ -1139,6 +1360,11 @@ export default function CHPreProtectionDashboard() {
                           <p className="text-xs text-gray-500">+ {case_.secondaryInventors.join(', ')}</p>
                         )}
                       </div>
+                      <div className="text-right ml-6 flex-shrink-0">
+                        <p className="text-xs text-gray-400">
+                          Submitted {new Date(case_.dateDisclosed).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
+                        </p>
+                      </div>
                     </div>
 
                     {/* Progress */}
@@ -1163,27 +1389,27 @@ export default function CHPreProtectionDashboard() {
                         })}
                       </div>
                       {!isComplete && (() => {
-                          const pasReport = pasReports[case_.id];
-                          const isPASStep = (case_.ipType === 'Patent' || case_.ipType === 'Utility Model' || case_.ipType === 'Industrial Design') && case_.currentStep === 2;
-                          const pasPendingApproval = isPASStep && pasReport?.status === 'pending_approval';
-                          const pasRequired = isPASStep && (!pasReport || pasReport.status === 'draft');
-                          return (
-                            <div className={`flex items-center justify-between gap-2.5 px-4 py-2.5 rounded-lg text-sm ${blocked ? 'bg-amber-50 border border-amber-200 text-amber-800' : pasPendingApproval ? 'bg-blue-50 border border-blue-200 text-blue-800' : 'bg-[#fdf0f3] border border-[#e99ab2] text-gray-700'}`}>
-                              <div className="flex items-center gap-2.5">
-                                <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${blocked ? 'bg-amber-500' : pasPendingApproval ? 'bg-blue-500 animate-pulse' : 'bg-[#8d1436] animate-pulse'}`} />
-                                <span className="font-semibold">{blocked ? 'Documents returned by OC — ' : pasPendingApproval ? 'Awaiting Admin Approval — ' : 'Currently: '}</span>
-                                <span>{pasPendingApproval ? 'PAS Report submitted, pending approval' : activeStep?.negative}</span>
-                              </div>
-                              {!pasPendingApproval && (
-                                <button onClick={() => setStepModal({ case_, stepName: activeStep?.positive ?? 'Current Step' })}
-                                  title={pasRequired ? 'Submit PAS Report for approval before completing this step' : undefined}
-                                  className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${pasRequired ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-[#8d1436] text-white hover:bg-[#7a1130]'}`}
-                                  disabled={pasRequired}>
-                                  <Check className="w-3.5 h-3.5" /> Complete Step
-                                </button>
-                              )}
+                        const pasReport = pasReports[case_.id];
+                        const isPASStep = (case_.ipType === 'Patent' || case_.ipType === 'Utility Model' || case_.ipType === 'Industrial Design') && case_.currentStep === 2;
+                        const pasPendingApproval = isPASStep && pasReport?.status === 'pending_approval';
+                        const pasRequired = isPASStep && (!pasReport || pasReport.status === 'draft');
+                        return (
+                          <div className={`flex items-center justify-between gap-2.5 px-4 py-2.5 rounded-lg text-sm ${blocked ? 'bg-amber-50 border border-amber-200 text-amber-800' : pasPendingApproval ? 'bg-blue-50 border border-blue-200 text-blue-800' : 'bg-[#fdf0f3] border border-[#e99ab2] text-gray-700'}`}>
+                            <div className="flex items-center gap-2.5">
+                              <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${blocked ? 'bg-amber-500' : pasPendingApproval ? 'bg-blue-500 animate-pulse' : 'bg-[#8d1436] animate-pulse'}`} />
+                              <span className="font-semibold">{blocked ? 'Documents returned by OC — ' : pasPendingApproval ? 'Awaiting Admin Approval — ' : 'Currently: '}</span>
+                              <span>{pasPendingApproval ? 'PAS Report submitted, pending approval' : activeStep?.negative}</span>
                             </div>
-                          );
+                            {!pasPendingApproval && (
+                              <button onClick={() => setStepModal({ case_, stepName: activeStep?.positive ?? 'Current Step' })}
+                                title={pasRequired ? 'Submit PAS Report for approval before completing this step' : undefined}
+                                className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${pasRequired ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-[#8d1436] text-white hover:bg-[#7a1130]'}`}
+                                disabled={pasRequired}>
+                                <Check className="w-3.5 h-3.5" /> Complete Step
+                              </button>
+                            )}
+                          </div>
+                        );
                       })()}
                       {isComplete && <div className="px-4 py-2.5 rounded-lg bg-green-50 border border-green-200 text-green-800 text-sm font-medium">All steps completed ✓</div>}
                     </div>
@@ -1199,36 +1425,36 @@ export default function CHPreProtectionDashboard() {
                     </button>
                   </div>
                   {expandedDetails.has(case_.id) && (
-                  <div className="px-8 py-6 grid grid-cols-2 gap-6 border-t border-gray-100">
-                    <div>
-                      <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Inventor Details</h4>
-                      <div className="space-y-2">
-                        <div><p className="text-xs text-gray-500">Name</p><p className="text-sm font-medium text-gray-900">{case_.inventorName}</p></div>
-                        <div><p className="text-xs text-gray-500">College</p><p className="text-sm text-gray-900">{case_.college}</p></div>
-                        <div><p className="text-xs text-gray-500">Department</p><p className="text-sm text-gray-900">{case_.department}</p></div>
-                      </div>
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Processing Information</h4>
-                      <div className="space-y-2">
-                        <div><p className="text-xs text-gray-500">Submission Date</p><p className="text-sm font-medium text-gray-900">{new Date(case_.dateDisclosed).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</p></div>
-                        <div>
-                          <p className="text-xs text-gray-500 mb-0.5">Public Disclosure Date</p>
-                          <p className="text-sm text-gray-900">{case_.publicDisclosureDate ? new Date(case_.publicDisclosureDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : <span className="text-gray-400 italic">Not specified</span>}</p>
-                        </div>
-                        <div><p className="text-xs text-gray-500">Funding Agency</p><p className="text-sm text-gray-900">{case_.fundingAgency}</p></div>
-                        <div><p className="text-xs text-gray-500">Contact Email</p><p className="text-sm text-gray-900">{case_.contactEmail}</p></div>
-                      </div>
-                    </div>
-                    {case_.secondaryInventors?.length ? (
-                      <div className="col-span-2 border-t border-gray-100 pt-4">
-                        <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wide mb-2">Secondary Inventors</p>
-                        <div className="flex flex-wrap gap-2">
-                          {case_.secondaryInventors.map((n, i) => <span key={i} className="text-xs text-gray-700 bg-gray-100 px-2.5 py-1 rounded-full">{n}</span>)}
+                    <div className="px-8 py-6 grid grid-cols-2 gap-6 border-t border-gray-100">
+                      <div>
+                        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Inventor Details</h4>
+                        <div className="space-y-2">
+                          <div><p className="text-xs text-gray-500">Name</p><p className="text-sm font-medium text-gray-900">{case_.inventorName}</p></div>
+                          <div><p className="text-xs text-gray-500">College</p><p className="text-sm text-gray-900">{case_.college}</p></div>
+                          <div><p className="text-xs text-gray-500">Department</p><p className="text-sm text-gray-900">{case_.department}</p></div>
                         </div>
                       </div>
-                    ) : null}
-                  </div>
+                      <div>
+                        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Processing Information</h4>
+                        <div className="space-y-2">
+                          <div><p className="text-xs text-gray-500">Submission Date</p><p className="text-sm font-medium text-gray-900">{new Date(case_.dateDisclosed).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</p></div>
+                          <div>
+                            <p className="text-xs text-gray-500 mb-0.5">Public Disclosure Date</p>
+                            <p className="text-sm text-gray-900">{case_.publicDisclosureDate ? new Date(case_.publicDisclosureDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : <span className="text-gray-400 italic">Not specified</span>}</p>
+                          </div>
+                          <div><p className="text-xs text-gray-500">Funding Agency</p><p className="text-sm text-gray-900">{case_.fundingAgency}</p></div>
+                          <div><p className="text-xs text-gray-500">Contact Email</p><p className="text-sm text-gray-900">{case_.contactEmail}</p></div>
+                        </div>
+                      </div>
+                      {case_.secondaryInventors?.length ? (
+                        <div className="col-span-2 border-t border-gray-100 pt-4">
+                          <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wide mb-2">Secondary Inventors</p>
+                          <div className="flex flex-wrap gap-2">
+                            {case_.secondaryInventors.map((n, i) => <span key={i} className="text-xs text-gray-700 bg-gray-100 px-2.5 py-1 rounded-full">{n}</span>)}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
                   )}
 
                   <div className="px-8 py-4 bg-gray-50 border-t border-gray-200 flex items-center gap-2 flex-wrap">
@@ -1411,8 +1637,6 @@ export default function CHPreProtectionDashboard() {
                                     const attachName = reqFiles[0]?.name;
                                     const prefixedAttachName = attachName ? prefixResponseFile(attachName, replyId, respReqCase.id) : undefined;
                                     handleThreadReply(respReqCase.id, req.id, threadReplyText.trim(), prefixedAttachName);
-                                    const newReply: ResponseReply = { id: replyId, author: 'handler', text: threadReplyText.trim(), date: new Date().toISOString(), attachmentName: prefixedAttachName };
-                                    setRespReqCase(prev => prev ? { ...prev, responseRequests: (prev.responseRequests ?? []).map(r => r.id === req.id ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), newReply] } : r) } : null);
                                     if (reqFiles[0]) { const url = URL.createObjectURL(reqFiles[0]); setFileUrlMap(prev => ({ ...prev, ...(attachName ? { [attachName]: url } : {}), ...(prefixedAttachName ? { [prefixedAttachName]: url } : {}) })); }
                                     setReplyingToThreadId(null); setThreadReplyText(''); setReqFiles([]);
                                   }, { confirmLabel: 'Send' })}
@@ -1465,8 +1689,6 @@ export default function CHPreProtectionDashboard() {
                         const attachName = newReqFiles[0]?.name;
                         const prefixedAttachName = attachName ? prefixResponseFile(attachName, requestId, respReqCase.id) : undefined;
                         handleSendRespReq(respReqCase.id, responseSendText.trim(), prefixedAttachName);
-                        const updated = [...(respReqCase.responseRequests ?? []), { id: requestId, message: responseSendText.trim(), attachmentName: prefixedAttachName, requestDate: new Date().toISOString(), status: 'pending' as const, thread: [] as ResponseReply[] }];
-                        setRespReqCase(prev => prev ? { ...prev, responseRequests: updated } : null);
                         if (newReqFiles[0]) { const url = URL.createObjectURL(newReqFiles[0]); setFileUrlMap(prev => ({ ...prev, ...(attachName ? { [attachName]: url } : {}), ...(prefixedAttachName ? { [prefixedAttachName]: url } : {}) })); }
                         setShowNewRequest(false); setResponseSendText(''); setNewReqFiles([]);
                       }, { confirmLabel: 'Send Request' })}

@@ -87,57 +87,93 @@ export default function ApplicantSubmitDisclosure() {
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      const effectiveFunding = fundingSource === 'Others' ? customFundingSource : fundingSource;
-
-      // 1. Insert into ip_cases
-      const { data: newCase, error: caseErr } = await supabase.from('ip_cases').insert({
-        ttbdo_app_no: ttbdoNo,
-        title: title.trim(),
-        ip_type: ipType || 'Patent',
-        current_stage: 'Pre-Protection',
-        status: 'Active',
-        applicant_id: user?.id || null,
-        due_date: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-      }).select().single();
-
-      if (newCase) {
-        // 2. Insert into disclosures table
-        await supabase.from('disclosures').insert({
-          case_id: newCase.id,
-          form_data: {
-            title,
-            ipType,
-            description,
-            fundingSource: effectiveFunding,
-            hasPublicDisclosure,
-            publicDisclosureDate,
-            publicDisclosureDesc,
-            inventors,
-          },
-          supporting_docs: files.map(f => ({ name: f.name, size: f.size, type: f.type })),
-          is_editable: true,
-        });
-
-        // 3. Insert initial milestone progress
-        await supabase.from('case_progress').insert({
-          case_id: newCase.id,
-          stage: 'Pre-Protection',
-          step_name: 'Submitted',
-          step_index: 1,
-          is_completed: true,
-          completed_at: new Date().toISOString(),
-          updated_by: user?.id || null,
-        });
+      if (!user) {
+        toast.error('Your session has expired. Please log in again before submitting a disclosure.');
+        return;
       }
 
-      // 4. Update DatabaseContext and local cache for immediate display
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('full_name, first_name, last_name, college, department, email')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      const effectiveFunding = fundingSource === 'Others' ? customFundingSource : fundingSource;
+      const primaryInvName =
+        inventors[0]?.name ||
+        profile?.full_name ||
+        `${profile?.first_name || ''} ${profile?.last_name || ''}`.trim() ||
+        user.email?.split('@')[0] ||
+        'UPLB Researcher';
+      const primaryCollege = profile?.college || 'University of the Philippines Los Baños';
+      const primaryDept = profile?.department || inventors[0]?.affiliation || 'UPLB';
+
+      // 1. Insert into ip_cases linked strictly to the authenticated applicant
+      const { data: newCase, error: caseErr } = await supabase
+        .from('ip_cases')
+        .insert({
+          ttbdo_app_no: ttbdoNo,
+          title: title.trim(),
+          ip_type: ipType || 'Patent',
+          current_stage: 'Pre-Protection',
+          status: 'Active',
+          applicant_id: user.id,
+          assigned_handler_id: null,
+          due_date: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+        })
+        .select()
+        .single();
+
+      if (caseErr || !newCase) {
+        console.error('Failed to create ip_cases record:', caseErr);
+        toast.error(caseErr?.message || 'Unable to save disclosure. Please try again.');
+        return;
+      }
+
+      // 2. Insert into disclosures table with full form details
+      const { error: discErr } = await supabase.from('disclosures').insert({
+        case_id: newCase.id,
+        form_data: {
+          title: title.trim(),
+          ipType: ipType || 'Patent',
+          description: description.trim(),
+          fundingSource: effectiveFunding || 'University Funds',
+          college: primaryCollege,
+          department: primaryDept,
+          primaryInventor: primaryInvName,
+          contactEmail: user.email || profile?.email || '',
+          hasPublicDisclosure,
+          publicDisclosureDate: hasPublicDisclosure === 'yes' ? publicDisclosureDate : undefined,
+          publicDisclosureDesc: hasPublicDisclosure === 'yes' ? publicDisclosureDesc : undefined,
+          inventors,
+        },
+        supporting_docs: files.map(f => ({ name: f.name, size: f.size, type: f.type })),
+        is_editable: true,
+      });
+
+      if (discErr) {
+        console.warn('Disclosure details insert warning:', discErr.message);
+      }
+
+      // 3. Insert initial milestone progress
+      await supabase.from('case_progress').insert({
+        case_id: newCase.id,
+        stage: 'Pre-Protection',
+        step_name: 'Submitted',
+        step_index: 1,
+        is_completed: true,
+        completed_at: new Date().toISOString(),
+        updated_by: user.id,
+      });
+
+      // 4. Sync local DatabaseContext state
       addApplication({
         dateDisclosed: new Date().toISOString().split('T')[0],
         title: title.trim(),
         ipType: ipType || 'Patent',
-        inventorName: inventors[0]?.name || 'UPLB Researcher',
-        college: 'University of the Philippines Los Baños',
-        department: inventors[0]?.affiliation || 'TTBDO',
+        inventorName: primaryInvName,
+        college: primaryCollege,
+        department: primaryDept,
         projectCode: ttbdoNo,
         status: 'Submitted',
         preProtectionStep: 1,
@@ -151,9 +187,8 @@ export default function ApplicantSubmitDisclosure() {
       setSubmitted(true);
       toast.success(`Disclosure ${ttbdoNo} submitted and saved successfully!`);
     } catch (err: any) {
-      console.warn('Real submission error, falling back:', err);
-      setSubmitted(true);
-      toast.success('Disclosure submitted successfully!');
+      console.error('Disclosure submission error:', err);
+      toast.error(err?.message || 'An unexpected error occurred while submitting your disclosure.');
     }
   };
 

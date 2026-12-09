@@ -1,25 +1,15 @@
-import { useState, useMemo } from "react";
-import { X, User, CalendarDays, StickyNote, Search, Filter, Briefcase, AlertCircle } from "lucide-react";
+import { useState, useMemo, useEffect } from "react";
+import { X, User, CalendarDays, StickyNote, Search, Filter, Briefcase, AlertCircle, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { fetchSystemCaseHandlers, SystemCaseHandler } from "../../lib/handlers";
 
 interface AssignHandlerModalProps {
   isOpen: boolean;
   onClose: () => void;
   application: { id: string; title: string; type: string } | null;
-  onAssign: (id: string, handler: string, deadline?: string) => void;
+  onAssign: (id: string, handlerName: string, deadline?: string, handlerId?: string) => void;
 }
-
-const CASE_HANDLERS: { name: string; specializations: string[]; activeCases: number; email: string }[] = [
-  { name: "Ana Reyes",             specializations: ["Patent", "Utility Model"],           activeCases: 5,  email: "areyes@up.edu.ph" },
-  { name: "Nathan Felipe Cruz",    specializations: ["Patent", "Industrial Design"],        activeCases: 4,  email: "ncruz@up.edu.ph" },
-  { name: "Samuel Mendoza",        specializations: ["Copyright", "Industrial Design"],     activeCases: 3,  email: "smendoza@up.edu.ph" },
-  { name: "Maria Santos",          specializations: ["Trademark", "Copyright"],             activeCases: 6,  email: "msantos@up.edu.ph" },
-  { name: "Katrina Mercado",       specializations: ["Trademark", "Patent"],                activeCases: 4,  email: "kmercado@up.edu.ph" },
-  { name: "Anna Maria Garcia",     specializations: ["Trademark", "Copyright"],             activeCases: 2,  email: "amgarcia@up.edu.ph" },
-  { name: "Carlos Mendoza",        specializations: ["Patent", "Utility Model"],            activeCases: 7,  email: "cmendoza@up.edu.ph" },
-  { name: "Tristan Perez-Navarro", specializations: ["Copyright", "Industrial Design"],     activeCases: 3,  email: "tpnavarro@up.edu.ph" },
-];
 
 const IP_TYPES = ["Patent", "Utility Model", "Trademark", "Copyright", "Industrial Design"];
 
@@ -37,8 +27,11 @@ function WorkloadBar({ count }: { count: number }) {
   );
 }
 
+/** Modal used by Admin and OIC to assign an unassigned disclosure to a registered Case Handler. */
 export function AssignHandlerModal({ isOpen, onClose, application, onAssign }: AssignHandlerModalProps) {
-  const [selectedHandler, setSelectedHandler] = useState("");
+  const [handlers, setHandlers] = useState<SystemCaseHandler[]>([]);
+  const [loadingHandlers, setLoadingHandlers] = useState(false);
+  const [selectedHandlerId, setSelectedHandlerId] = useState("");
   const [deadline, setDeadline] = useState("");
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -46,32 +39,46 @@ export function AssignHandlerModal({ isOpen, onClose, application, onAssign }: A
   const [ipFilter, setIpFilter] = useState("");
   const [confirmDialog, setConfirmDialog] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setLoadingHandlers(true);
+    fetchSystemCaseHandlers().then(list => {
+      if (active) {
+        setHandlers(list);
+        setLoadingHandlers(false);
+      }
+    });
+    return () => { active = false; };
+  }, [isOpen]);
+
   const filtered = useMemo(() => {
-    return CASE_HANDLERS.filter(h => {
-      const matchSearch = !search || h.name.toLowerCase().includes(search.toLowerCase()) || h.email.toLowerCase().includes(search.toLowerCase());
+    return handlers.filter(h => {
+      const q = search.toLowerCase();
+      const matchSearch = !search || h.name.toLowerCase().includes(q) || h.email.toLowerCase().includes(q) || h.position.toLowerCase().includes(q);
       const matchType = !ipFilter || h.specializations.includes(ipFilter);
       return matchSearch && matchType;
     });
-  }, [search, ipFilter]);
+  }, [handlers, search, ipFilter]);
 
   if (!isOpen || !application) return null;
 
-  const selected = CASE_HANDLERS.find(h => h.name === selectedHandler);
+  const selected = handlers.find(h => h.id === selectedHandlerId);
 
   const handleSubmit = () => {
-    if (!selectedHandler) { toast.error("Please select a case handler"); return; }
+    if (!selected) { toast.error("Please select a case handler"); return; }
     setIsSubmitting(true);
-    setTimeout(() => {
-      onAssign(application.id, selectedHandler, deadline || undefined);
-      setIsSubmitting(false);
-      setSelectedHandler("");
-      setDeadline("");
-      setNotes("");
-      setSearch("");
-      setIpFilter("");
-      onClose();
-      toast.success(`Assigned to ${selectedHandler}${deadline ? ` — deadline ${new Date(deadline).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : ""}`);
-    }, 500);
+    Promise.resolve(onAssign(application.id, selected.name, deadline || undefined, selected.id))
+      .finally(() => {
+        setIsSubmitting(false);
+        setSelectedHandlerId("");
+        setDeadline("");
+        setNotes("");
+        setSearch("");
+        setIpFilter("");
+        onClose();
+        toast.success(`Assigned to ${selected.name}${deadline ? ` — deadline ${new Date(deadline).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : ""}`);
+      });
   };
 
   const today = new Date().toISOString().split("T")[0];
@@ -99,7 +106,7 @@ export function AssignHandlerModal({ isOpen, onClose, application, onAssign }: A
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
               <input
                 type="text"
-                placeholder="Search handler name..."
+                placeholder="Search handler name or email..."
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436]"
@@ -118,7 +125,7 @@ export function AssignHandlerModal({ isOpen, onClose, application, onAssign }: A
             </div>
           </div>
 
-          {/* Handler list with workload */}
+          {/* Handler list with live workload */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 uppercase tracking-wide">
@@ -132,33 +139,41 @@ export function AssignHandlerModal({ isOpen, onClose, application, onAssign }: A
               </div>
             </div>
             <div className="border border-gray-200 rounded-xl overflow-hidden divide-y divide-gray-100 max-h-[240px] overflow-y-auto">
-              {filtered.length === 0 && (
-                <div className="py-6 text-center text-gray-400 text-xs">No handlers match your filter.</div>
+              {loadingHandlers ? (
+                <div className="py-6 flex items-center justify-center gap-2 text-gray-400 text-xs">
+                  <Loader2 className="w-4 h-4 animate-spin" /> Loading system case handlers...
+                </div>
+              ) : filtered.length === 0 ? (
+                <div className="py-6 text-center text-gray-400 text-xs">No active case handlers found in the system.</div>
+              ) : (
+                filtered.map(h => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => setSelectedHandlerId(h.id)}
+                    className={`w-full flex items-start gap-3 px-4 py-3 text-left transition-colors ${selectedHandlerId === h.id ? "bg-[#fdf0f3] border-l-4 border-[#8d1436]" : "hover:bg-gray-50 border-l-4 border-transparent"}`}
+                  >
+                    <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-[10px] font-bold ${selectedHandlerId === h.id ? "bg-[#8d1436] text-white" : "bg-gray-100 text-gray-600"}`}>
+                      {h.name.split(" ").map(n => n[0]).filter(Boolean).slice(0, 2).join("").toUpperCase()}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-gray-900 truncate">{h.name}</p>
+                        {h.activeCases >= 7 && <AlertCircle className="w-3 h-3 text-red-500 flex-shrink-0" />}
+                      </div>
+                      <p className="text-[10px] text-gray-400 mb-1 truncate">
+                        {h.position} · {h.email}
+                        {h.specializations.length > 0 ? ` · ${h.specializations.join(", ")}` : ""}
+                      </p>
+                      <div className="flex items-center gap-1 mb-0.5">
+                        <Briefcase className="w-3 h-3 text-gray-400 flex-shrink-0" />
+                        <span className="text-[10px] text-gray-500 mr-1">{h.activeCases} active</span>
+                        <WorkloadBar count={h.activeCases} />
+                      </div>
+                    </div>
+                  </button>
+                ))
               )}
-              {filtered.map(h => (
-                <button
-                  key={h.name}
-                  type="button"
-                  onClick={() => setSelectedHandler(h.name)}
-                  className={`w-full flex items-start gap-3 px-4 py-3 text-left transition-colors ${selectedHandler === h.name ? "bg-[#fdf0f3] border-l-4 border-[#8d1436]" : "hover:bg-gray-50 border-l-4 border-transparent"}`}
-                >
-                  <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-[10px] font-bold ${selectedHandler === h.name ? "bg-[#8d1436] text-white" : "bg-gray-100 text-gray-600"}`}>
-                    {h.name.split(" ").map(n => n[0]).slice(0, 2).join("")}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-gray-900 truncate">{h.name}</p>
-                      {h.activeCases >= 7 && <AlertCircle className="w-3 h-3 text-red-500 flex-shrink-0" />}
-                    </div>
-                    <p className="text-[10px] text-gray-400 mb-1 truncate">{h.specializations.join(" · ")}</p>
-                    <div className="flex items-center gap-1 mb-0.5">
-                      <Briefcase className="w-3 h-3 text-gray-400 flex-shrink-0" />
-                      <span className="text-[10px] text-gray-500 mr-1">{h.activeCases} active</span>
-                      <WorkloadBar count={h.activeCases} />
-                    </div>
-                  </div>
-                </button>
-              ))}
             </div>
             {selected && selected.activeCases >= 7 && (
               <div className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -204,10 +219,10 @@ export function AssignHandlerModal({ isOpen, onClose, application, onAssign }: A
           <button onClick={onClose} className="flex-1 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-100 transition-colors">Cancel</button>
           <button
             onClick={() => {
-              if (!selectedHandler) { toast.error("Please select a case handler"); return; }
-              setConfirmDialog({ title: 'Assign Handler', message: `Assign ${selectedHandler} as the case handler for "${application.title}"?`, onConfirm: handleSubmit });
+              if (!selected) { toast.error("Please select a case handler"); return; }
+              setConfirmDialog({ title: 'Assign Handler', message: `Assign ${selected.name} as the case handler for "${application.title}"?`, onConfirm: handleSubmit });
             }}
-            disabled={isSubmitting || !selectedHandler}
+            disabled={isSubmitting || !selected}
             className="flex-1 py-2 text-sm font-semibold bg-[#8d1436] text-white rounded-lg hover:bg-[#7a1130] transition-colors disabled:opacity-40"
           >
             {isSubmitting ? "Assigning..." : "Assign Handler"}

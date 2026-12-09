@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
+import { fetchSystemCaseHandlers, fetchHandlerNameMap } from '../../lib/handlers';
 import { Search, Filter, Trophy, Calendar, FolderOpen, MessageSquare, LayoutGrid, LayoutList, ChevronDown, ChevronUp } from 'lucide-react';
 import AdminNav from './AdminNav';
 import { LinkFolderModal } from '../modals/LinkFolderModal';
@@ -43,29 +44,55 @@ const TYPE_COLORS: Record<string, string> = {
 
 export default function CompleteCasesDashboard() {
   const [cases, setCases] = useState<CompleteCase[]>([]);
+  const [systemHandlers, setSystemHandlers] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function fetchCompleted() {
       try {
-        const { data } = await supabase.from('ip_cases').select('*').eq('status', 'Completed').order('created_at', { ascending: false });
+        const [handlerList, casesRes] = await Promise.all([
+          fetchSystemCaseHandlers(),
+          supabase
+            .from('ip_cases')
+            .select('*')
+            .or('current_stage.in.(Complete,Completed),status.in.(Granted,Registered,Complete,Completed)')
+            .order('updated_at', { ascending: false }),
+        ]);
+        setSystemHandlers(handlerList.map(h => h.name));
+
+        const data = casesRes.data;
         if (data && data.length > 0) {
-          const mapped: CompleteCase[] = data.map((row) => ({
-            id: row.id,
-            applicationNo: row.ttbdo_app_no || row.ipophl_app_no || row.id.slice(0, 8),
-            title: row.title,
-            description: row.title,
-            ipType: (row.ip_type || 'Patent') as any,
-            caseHandler: 'Case Handler',
-            inventorName: 'UPLB Researcher',
-            college: 'College of Agriculture and Food Science',
-            department: 'Institute of Crop Science',
-            fundingAgency: 'DOST-PCAARRD',
-            contactEmail: 'researcher@up.edu.ph',
-            dateDisclosed: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
-            dateCompleted: row.updated_at ? row.updated_at.split('T')[0] : '2026-05-01',
-            outcome: 'Completed & Certified',
-          }));
+          const caseIds = data.map(r => r.id);
+          const handlerIds = data.map(r => r.assigned_handler_id).filter(Boolean);
+          const [handlerMap, discRes] = await Promise.all([
+            fetchHandlerNameMap(handlerIds),
+            supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds),
+          ]);
+          const discMap: Record<string, any> = {};
+          (discRes.data || []).forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+          const mapped: CompleteCase[] = data.map((row) => {
+            const fd = discMap[row.id] || {};
+            const hInfo = row.assigned_handler_id ? handlerMap[row.assigned_handler_id] : null;
+            return {
+              id: row.id,
+              applicationNo: row.ipophl_app_no || row.ttbdo_app_no || row.id.slice(0, 8),
+              title: row.title,
+              description: fd.description || row.title,
+              ipType: (row.ip_type || 'Patent') as any,
+              caseHandler: hInfo ? hInfo.name : 'Unassigned',
+              inventorName: fd.primaryInventor || fd.inventors?.[0]?.name || 'UPLB Researcher',
+              college: fd.college || 'University of the Philippines Los Baños',
+              department: fd.department || 'TTBDO',
+              fundingAgency: fd.fundingSource || 'University Funds',
+              contactEmail: fd.contactEmail || fd.inventors?.[0]?.email || '',
+              dateDisclosed: row.created_at ? row.created_at.split('T')[0] : new Date().toISOString().split('T')[0],
+              dateCompleted: row.updated_at ? row.updated_at.split('T')[0] : new Date().toISOString().split('T')[0],
+              outcome: row.status || 'Completed & Certified',
+              folderLink: row.folder_link || undefined,
+              secondaryInventors: Array.isArray(fd.inventors) ? fd.inventors.slice(1).map((i: any) => i.name).filter(Boolean) : undefined,
+            };
+          });
           setCases(mapped);
         } else {
           setCases([]);
@@ -143,7 +170,7 @@ export default function CompleteCasesDashboard() {
               </select>
               <select value={filterHandler} onChange={e => setFilterHandler(e.target.value)} className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm">
                 <option value="All">All Case Handlers</option>
-                {ALL_HANDLERS.map(h => <option key={h} value={h}>{h}</option>)}
+                {systemHandlers.map(h => <option key={h} value={h}>{h}</option>)}
               </select>
             </div>
             <div className="flex rounded-lg border border-gray-200 overflow-hidden ml-auto">

@@ -55,7 +55,7 @@ export const PRE_PROTECTION_MAPS: Record<IPType, PreProtectionStepDef[]> = {
     { id: 3, positive: 'Prior Art Search Done', negative: 'Under Evaluation' },
     { id: 4, positive: 'Draft Done', negative: 'For Drafting' },
     { id: 5, positive: 'Endorsed to OC', negative: 'For Endorsement' },
-    { id: 6, positive: 'Filed', negative: 'For Filing — Returned by OC', warning: true },
+    { id: 6, positive: 'Filed for Patent', negative: 'For Filing' },
   ],
   'Utility Model': [
     { id: 1, positive: 'Submitted', negative: 'Incomplete' },
@@ -63,25 +63,27 @@ export const PRE_PROTECTION_MAPS: Record<IPType, PreProtectionStepDef[]> = {
     { id: 3, positive: 'Prior Art Search Done', negative: 'Under Evaluation' },
     { id: 4, positive: 'Draft Done', negative: 'For Drafting' },
     { id: 5, positive: 'Endorsed to OC', negative: 'For Endorsement' },
-    { id: 6, positive: 'Filed', negative: 'For Filing — Returned by OC', warning: true },
+    { id: 6, positive: 'Filed for Utility Model', negative: 'For Filing' },
   ],
-  Trademark: [
+  'Industrial Design': [
     { id: 1, positive: 'Submitted', negative: 'Incomplete' },
     { id: 2, positive: 'Case Handler Assigned', negative: 'For Assignment' },
-    { id: 3, positive: 'Endorsed to OC', negative: 'Under Review' },
-    { id: 4, positive: 'Filed', negative: 'For Filing — Returned by OC', warning: true },
+    { id: 3, positive: 'Prior Art Search Done', negative: 'Under Evaluation' },
+    { id: 4, positive: 'Draft Done', negative: 'For Drafting' },
+    { id: 5, positive: 'Endorsed to OC', negative: 'For Endorsement' },
+    { id: 6, positive: 'Filed for Industrial Design', negative: 'For Filing' },
   ],
   Copyright: [
     { id: 1, positive: 'Submitted', negative: 'Incomplete' },
     { id: 2, positive: 'Case Handler Assigned', negative: 'For Assignment' },
     { id: 3, positive: 'Endorsed to OC', negative: 'Under Review' },
-    { id: 4, positive: 'Filed', negative: 'For Filing — Returned by OC', warning: true },
+    { id: 4, positive: 'Filed for Copyright', negative: 'For Filing' },
   ],
-  'Industrial Design': [
+  Trademark: [
     { id: 1, positive: 'Submitted', negative: 'Incomplete' },
     { id: 2, positive: 'Case Handler Assigned', negative: 'For Assignment' },
     { id: 3, positive: 'Endorsed to OC', negative: 'Under Review' },
-    { id: 4, positive: 'Filed', negative: 'For Filing — Returned by OC', warning: true },
+    { id: 4, positive: 'Filed for Trademark', negative: 'For Filing' },
   ],
 };
 

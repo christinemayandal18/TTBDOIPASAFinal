@@ -1,6 +1,22 @@
 import { supabase } from '../../lib/supabase';
+import { fetchSystemCaseHandlers, fetchHandlerNameMap } from '../../lib/handlers';
+import {
+  fetchResponseThreadsForCases,
+  fetchRemarksForCases,
+  createCaseRemark,
+  replyToCaseRemark,
+  markCaseRemarkRead,
+  markCaseRemarkResolved,
+} from '../../lib/caseCommunications';
+import {
+  fetchApplicantProfileMap,
+  resolveConsistentCaseDetails,
+  persistCaseFolderLink,
+} from '../../lib/caseDetails';
+import { CaseHandlerBadge } from '../shared/CaseHandlerBadge';
+import { CompletedPreProtectionBar } from '../shared/CompletedPreProtectionBar';
 import { StageRegressionModal } from '../modals/StageRegressionModal';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { FolderOpen, MessageSquare, Check, ChevronDown, ChevronUp, ChevronRight, Search, Filter, ArrowRightLeft, LayoutGrid, LayoutList, Send, X, Info, CalendarClock, Eye, Paperclip } from 'lucide-react';
 import AdminNav from './AdminNav';
 import { LinkFolderModal } from '../modals/LinkFolderModal';
@@ -108,6 +124,7 @@ interface ProsCase {
   id: string; ttbdoAppNo?: string; applicationNo: string; title: string;
   inventorName: string; college: string; department: string;
   contactEmail: string; fundingAgency: string; caseHandler: string;
+  caseHandlerEmail?: string; caseHandlerRole?: string;
   filedDate: string; dateDisclosed: string; publicDisclosureDate?: string; currentStage: number;
   prosType: ProsType; ipTypeLabel: string;
   category: 'Patent' | 'Industrial Design' | 'Utility Model' | 'Trademark' | 'Copyright';
@@ -120,7 +137,6 @@ interface ProsCase {
 
 const mockCases: ProsCase[] = [];
 
-const ALL_HANDLERS = [...new Set(mockCases.map(c => c.caseHandler))].sort();
 const CATEGORY_OPTIONS = ['All', 'Patent', 'Industrial Design', 'Utility Model', 'Trademark', 'Copyright'];
 
 type StageState = 'done' | 'active' | 'pending';
@@ -259,53 +275,126 @@ function FileViewerModal({ name, url, onClose }: { name: string; url?: string; o
 
 export default function ProsecutionDashboard() {
   const [cases, setCases] = useState<ProsCase[]>([]);
+  const [systemHandlers, setSystemHandlers] = useState<string[]>([]);
   const [loadingCases, setLoadingCases] = useState(true);
 
-  useEffect(() => {
-    async function loadProsecution() {
-      try {
-        const { data } = await supabase
+  const loadProsecution = useCallback(async () => {
+    try {
+      const [handlerList, casesRes] = await Promise.all([
+        fetchSystemCaseHandlers(),
+        supabase
           .from('ip_cases')
           .select('*')
           .eq('current_stage', 'Prosecution')
-          .order('created_at', { ascending: false });
+          .not('assigned_handler_id', 'is', null)
+          .order('created_at', { ascending: false }),
+      ]);
 
-        if (data && data.length > 0) {
-          const mapped: ProsCase[] = data.map((row) => ({
-            id: row.id,
-            ttbdoAppNo: row.ttbdo_app_no || row.id.slice(0, 8),
-            applicationNo: row.ipophl_app_no || row.ttbdo_app_no || row.id.slice(0, 8),
-            title: row.title,
-            description: row.title,
-            caseHandler: row.assigned_handler_id ? 'Assigned Handler' : 'Unassigned',
-            inventorName: 'UPLB Researcher',
-            college: 'College of Agriculture and Food Science',
-            department: 'Institute of Crop Science',
-            contactEmail: 'researcher@up.edu.ph',
-            fundingAgency: 'DOST-PCAARRD',
-            filedDate: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
-            dateDisclosed: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
-            currentStage: 1,
-            prosType: (row.ip_type.toLowerCase().includes('model') ? 'utility-model' : row.ip_type.toLowerCase().includes('trademark') ? 'trademark' : 'patent') as any,
-            ipTypeLabel: row.ip_type || 'Patent',
-            category: (row.ip_type === 'Trademark' ? 'Trademark' : row.ip_type === 'Copyright' ? 'Copyright' : 'Patent') as any,
-            status: 'Active',
-            deadline: row.due_date || '2026-12-31',
-          }));
-          setCases(mapped);
-        } else {
-          setCases([]);
-        }
-      } catch (err) {
-        console.warn('Prosecution cases load notice:', err);
-      } finally {
-        setLoadingCases(false);
+      setSystemHandlers(handlerList.map(h => h.name));
+
+      const data = (casesRes.data || []).filter(r => Boolean(r.assigned_handler_id));
+      if (data.length > 0) {
+        const caseIds = data.map(r => r.id);
+        const handlerIds = data.map(r => r.assigned_handler_id).filter(Boolean);
+        const applicantIds = data.map(r => r.applicant_id).filter(Boolean);
+        const [handlerMap, applicantMap, discRes, progRes, remarksMap, threadsMap] = await Promise.all([
+          fetchHandlerNameMap(handlerIds),
+          fetchApplicantProfileMap(applicantIds),
+          supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds),
+          supabase.from('case_progress').select('case_id, stage, step_index, is_completed').in('case_id', caseIds),
+          fetchRemarksForCases(caseIds),
+          fetchResponseThreadsForCases(caseIds),
+        ]);
+        const discMap: Record<string, any> = {};
+        (discRes.data || []).forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+        const prosProgMap: Record<string, number> = {};
+        (progRes.data || []).forEach(p => {
+          if (p.is_completed && p.stage === 'Prosecution') {
+            prosProgMap[p.case_id] = Math.max(prosProgMap[p.case_id] || 0, p.step_index || 0);
+          }
+        });
+
+        const mapped: ProsCase[] = data
+          .filter(row => Boolean(row.assigned_handler_id && handlerMap[row.assigned_handler_id]))
+          .map((row) => {
+            const fd = discMap[row.id] || {};
+            const details = resolveConsistentCaseDetails(row, fd, row.applicant_id ? applicantMap[row.applicant_id] : null);
+            const hInfo = handlerMap[row.assigned_handler_id];
+            const normType = (row.ip_type || '').toLowerCase();
+            const prosType: ProsType = normType.includes('model')
+              ? 'utility-model'
+              : normType.includes('trademark')
+              ? 'trademark'
+              : normType.includes('copyright')
+              ? 'copyright'
+              : normType.includes('industrial') || normType.includes('design')
+              ? 'industrial-design'
+              : 'patent';
+            return {
+              id: row.id,
+              ttbdoAppNo: row.ttbdo_app_no || row.id.slice(0, 8),
+              applicationNo: row.ipophl_app_no || row.ttbdo_app_no || row.id.slice(0, 8),
+              title: row.title,
+              description: details.description,
+              caseHandler: hInfo.name,
+              caseHandlerEmail: hInfo.email,
+              caseHandlerRole: hInfo.position,
+              inventorName: details.inventorName,
+              college: details.college,
+              department: details.department,
+              contactEmail: details.contactEmail,
+              fundingAgency: details.fundingAgency,
+              filedDate: row.updated_at ? row.updated_at.split('T')[0] : details.dateDisclosed,
+              dateDisclosed: details.dateDisclosed,
+              publicDisclosureDate: details.publicDisclosureDate,
+              currentStage: prosProgMap[row.id] || 1,
+              prosType,
+              ipTypeLabel: row.ip_type || 'Patent',
+              category: (row.ip_type || 'Patent') as ProsCase['category'],
+              status: (row.status || 'Active') as any,
+              deadline: row.due_date || undefined,
+              folderLink: details.folderLink,
+              secondaryInventors: details.secondaryInventors,
+              unifiedRemarks: remarksMap[row.id] || [],
+              responseRequests: threadsMap[row.id] || [],
+            };
+          });
+        setCases(mapped);
+        setRemarksCase(prev => (prev ? mapped.find(c => c.id === prev.id) ?? prev : null));
+        setResponseCase(prev => (prev ? mapped.find(c => c.id === prev.id) ?? prev : null));
+      } else {
+        setCases([]);
       }
+    } catch (err) {
+      console.warn('Prosecution cases load notice:', err);
+    } finally {
+      setLoadingCases(false);
     }
-    loadProsecution();
   }, []);
+
+  useEffect(() => {
+    loadProsecution();
+    const onFocus = () => { loadProsecution(); };
+    window.addEventListener('focus', onFocus);
+    const channel = supabase
+      .channel('admin_prosecution_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ip_cases' }, () => { loadProsecution(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_remarks' }, () => { loadProsecution(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_threads' }, () => { loadProsecution(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_progress' }, () => { loadProsecution(); })
+      .subscribe();
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      supabase.removeChannel(channel);
+    };
+  }, [loadProsecution]);
   const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
   const [expandedDetails, setExpandedDetails] = useState<Set<string>>(new Set());
+  const [cardPhaseTabs, setCardPhaseTabs] = useState<Record<string, 'pre-protection' | 'prosecution'>>({});
+  const getPhaseTab = (id: string) => cardPhaseTabs[id] ?? 'prosecution';
+  const setPhaseTab = (id: string, tab: 'pre-protection' | 'prosecution') =>
+    setCardPhaseTabs(prev => ({ ...prev, [id]: tab }));
   const toggleDetails = (id: string) => setExpandedDetails(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const [search, setSearch] = useState('');
   const [filterCategory, setFilterCategory] = useState('All');
@@ -332,28 +421,47 @@ export default function ProsecutionDashboard() {
   const toggleExpand = (id: string) => setExpandedCards(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   const update = (id: string, patch: Partial<ProsCase>) => setCases(prev => prev.map(c => c.id === id ? { ...c, ...patch } : c));
-  const handleSaveFolder = (id: string, link: string) => update(id, { folderLink: link });
+  const handleSaveFolder = (id: string, link: string) => {
+    update(id, { folderLink: link });
+    persistCaseFolderLink(id, link);
+  };
   const handleAttachFiles = (id: string, files: any[]) => update(id, { attachedFiles: files });
-  const handleAddRemark = (id: string, remark: UnifiedRemark) => {
-    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), remark] } : c));
-    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), remark] } : null);
+  const handleAddRemark = async (id: string, remark: UnifiedRemark) => {
+    const saved = await createCaseRemark(id, 'admin', remark.text, remark.attachmentName);
+    const finalRemark = saved ? { ...saved, fileUrl: remark.fileUrl } : remark;
+    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), finalRemark] } : c));
+    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), finalRemark] } : null);
   };
   const handleMarkResolved = (id: string, remarkId: string) => {
-    const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true } : r) });
+    markCaseRemarkResolved(remarkId);
+    const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
   const handleMarkRead = (id: string, remarkId: string) => {
+    markCaseRemarkRead(remarkId);
     const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
-  const handleAddReply = (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
-    const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), reply] } : r) });
+  const handleAddReply = async (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
+    const saved = await replyToCaseRemark(id, remarkId, 'admin', reply.text, reply.attachmentName);
+    const finalReply = saved ? { ...saved, fileUrl: reply.fileUrl } : reply;
+    const patch = (c: ProsCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), finalReply] } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
-  const handleTransfer = (id: string, newHandler: string) => update(id, { caseHandler: newHandler });
+  const handleTransfer = async (id: string, newHandler: string, _reason?: string, newHandlerId?: string) => {
+    update(id, { caseHandler: newHandler });
+    if (newHandlerId) {
+      try {
+        await supabase
+          .from('ip_cases')
+          .update({ assigned_handler_id: newHandlerId, updated_at: new Date().toISOString() })
+          .eq('id', id);
+      } catch {}
+    }
+  };
 
   const catCounts = CATEGORY_OPTIONS.slice(1).reduce((acc, cat) => { acc[cat] = cases.filter(c => c.category === cat).length; return acc; }, {} as Record<string, number>);
   const unreadCount = (c: ProsCase) => (c.unifiedRemarks ?? []).filter(r => !r.read && r.role !== 'admin').length;
@@ -381,7 +489,7 @@ export default function ProsecutionDashboard() {
               </select>
               <select value={filterHandler} onChange={e => setFilterHandler(e.target.value)} className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm">
                 <option value="All">All Case Handlers</option>
-                {ALL_HANDLERS.map(h => <option key={h} value={h}>{h}</option>)}
+                {systemHandlers.map(h => <option key={h} value={h}>{h}</option>)}
               </select>
               <select value={filterProgress} onChange={e => setFilterProgress(e.target.value as 'All' | 'Ongoing' | 'Completed')} className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm">
                 <option value="All">All Progress</option>
@@ -486,23 +594,59 @@ export default function ProsecutionDashboard() {
                         {case_.description && <p className="text-sm text-gray-600 mb-1 max-w-2xl leading-relaxed">{case_.description}</p>}
                         <p className="text-sm text-gray-500">{case_.inventorName} · {case_.college}</p>
                       </div>
-                      <div className="text-right ml-8 flex-shrink-0">
-                        <p className="text-xs text-gray-500">Case Handler</p>
-                        <p className="text-sm font-semibold text-gray-900">{case_.caseHandler}</p>
-                        <p className="text-xs text-gray-400 mt-0.5">Filed {new Date(case_.filedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</p>
-                      </div>
+                      <CaseHandlerBadge
+                        name={case_.caseHandler}
+                        email={case_.caseHandlerEmail}
+                        role={case_.caseHandlerRole}
+                        dateText={`Filed ${new Date(case_.filedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}`}
+                      />
                     </div>
-                    <StageBar case_={case_} />
-                    <div className={`flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm ${isComplete ? 'bg-green-50 border border-green-200 text-green-800' : 'bg-[#fdf0f3] border border-[#e8b0b0] text-gray-700'}`}>
-                      <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${isComplete ? 'bg-green-500' : 'bg-[#8d1436] animate-pulse'}`} />
-                      <span className="font-semibold">{case_.status === 'Granted' ? 'Granted — Letters Patent Issued' : case_.status === 'Registered' ? 'Registered — Certificate Issued' : `Currently: ${stages[case_.currentStage]?.label ?? 'Processing'}`}</span>
-                      <span className="ml-auto text-xs text-gray-500 font-medium">{pct}% complete</span>
+
+                    {/* Two-phase tabs matching Applicant view */}
+                    <div className="flex items-center gap-4 border-b border-gray-200/80 mb-5">
+                      <button
+                        type="button"
+                        onClick={() => setPhaseTab(case_.id, 'pre-protection')}
+                        className={`pb-2.5 text-xs font-semibold transition-all border-b-2 flex items-center gap-2 ${
+                          getPhaseTab(case_.id) === 'pre-protection'
+                            ? 'border-[#8d1436] text-[#8d1436]'
+                            : 'border-transparent text-gray-500 hover:text-gray-800'
+                        }`}
+                      >
+                        <span>Pre-Protection</span>
+                        <span className={`w-1.5 h-1.5 rounded-full ${getPhaseTab(case_.id) === 'pre-protection' ? 'bg-[#8d1436]' : 'bg-gray-300'}`} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPhaseTab(case_.id, 'prosecution')}
+                        className={`pb-2.5 text-xs font-semibold transition-all border-b-2 flex items-center gap-2 ${
+                          getPhaseTab(case_.id) === 'prosecution'
+                            ? 'border-[#8d1436] text-[#8d1436]'
+                            : 'border-transparent text-gray-500 hover:text-gray-800'
+                        }`}
+                      >
+                        <span>Prosecution</span>
+                        <span className={`w-1.5 h-1.5 rounded-full ${getPhaseTab(case_.id) === 'prosecution' ? 'bg-[#8d1436]' : 'bg-gray-300'}`} />
+                      </button>
                     </div>
-                    <button onClick={() => toggleExpand(case_.id)} className="flex items-center gap-1.5 text-xs font-medium text-gray-500 hover:text-gray-900 mt-3 transition-colors">
-                      {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                      {expanded ? 'Hide' : 'Show'} detailed IPOPHL steps
-                    </button>
-                    <DetailSteps case_={case_} expanded={expanded} />
+
+                    {getPhaseTab(case_.id) === 'pre-protection' ? (
+                      <CompletedPreProtectionBar ipType={case_.ipTypeLabel} filedDate={case_.filedDate} />
+                    ) : (
+                      <>
+                        <StageBar case_={case_} />
+                        <div className={`flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm ${isComplete ? 'bg-green-50 border border-green-200 text-green-800' : 'bg-[#fdf0f3] border border-[#e8b0b0] text-gray-700'}`}>
+                          <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${isComplete ? 'bg-green-500' : 'bg-[#8d1436] animate-pulse'}`} />
+                          <span className="font-semibold">{case_.status === 'Granted' ? 'Granted — Letters Patent Issued' : case_.status === 'Registered' ? 'Registered — Certificate Issued' : `Currently: ${stages[case_.currentStage]?.label ?? 'Processing'}`}</span>
+                          <span className="ml-auto text-xs text-gray-500 font-medium">{pct}% complete</span>
+                        </div>
+                        <button onClick={() => toggleExpand(case_.id)} className="flex items-center gap-1.5 text-xs font-medium text-gray-500 hover:text-gray-900 mt-3 transition-colors">
+                          {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          {expanded ? 'Hide' : 'Show'} detailed IPOPHL steps
+                        </button>
+                        <DetailSteps case_={case_} expanded={expanded} />
+                      </>
+                    )}
                   </div>
 
                   {/* Collapsible details toggle */}

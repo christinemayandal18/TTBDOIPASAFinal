@@ -51,9 +51,57 @@ function loadFromStorage(): CompletedCase[] {
 }
 
 export default function CHCompletedCasesDashboard() {
-  const storageCases = loadFromStorage();
-  const merged = [...mockCompleted.filter(m => !storageCases.find(s => s.id === m.id)), ...storageCases];
-  const [cases, setCases] = useState(merged);
+  const [cases, setCases] = useState<CompletedCase[]>([]);
+
+  useEffect(() => {
+    async function loadCompleted() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) {
+          setCases([]);
+          return;
+        }
+        const { data } = await supabase
+          .from('ip_cases')
+          .select('*')
+          .eq('assigned_handler_id', user.id)
+          .or('current_stage.in.(Complete,Completed),status.in.(Granted,Registered,Complete,Completed)')
+          .order('updated_at', { ascending: false });
+
+        if (data && data.length > 0) {
+          const caseIds = data.map(r => r.id);
+          const { data: discRows } = await supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds);
+          const discMap: Record<string, any> = {};
+          discRows?.forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+          const mapped: CompletedCase[] = data.map(row => {
+            const fd = discMap[row.id] || {};
+            return {
+              id: row.ttbdo_app_no || row.id,
+              applicationNo: row.ipophl_app_no || row.ttbdo_app_no || row.id.slice(0, 8),
+              title: row.title,
+              description: fd.description || row.title,
+              ipType: (row.ip_type || 'Patent') as CompletedCase['ipType'],
+              inventorName: fd.primaryInventor || fd.inventors?.[0]?.name || 'UPLB Researcher',
+              college: fd.college || 'University of the Philippines Los Baños',
+              department: fd.department || 'TTBDO',
+              completedDate: row.updated_at ? row.updated_at.split('T')[0] : (row.created_at ? row.created_at.split('T')[0] : ''),
+              outcome: row.status || 'Completed',
+              folderLink: row.folder_link || undefined,
+              secondaryInventors: Array.isArray(fd.inventors) ? fd.inventors.slice(1).map((i: any) => i.name).filter(Boolean) : undefined,
+            };
+          });
+          setCases(mapped);
+        } else {
+          setCases([]);
+        }
+      } catch (err) {
+        console.warn('CH completed cases load notice:', err);
+        setCases([]);
+      }
+    }
+    loadCompleted();
+  }, []);
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('All');
   const [compactView, setCompactView] = useState(false);

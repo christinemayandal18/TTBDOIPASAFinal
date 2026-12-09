@@ -1,8 +1,11 @@
 import { useState, useEffect, useRef, useCallback, Fragment } from 'react';
 import { useLocation, Link } from 'react-router';
 import { supabase } from '../../lib/supabase';
+import { fetchHandlerNameMap } from '../../lib/handlers';
+import { fetchResponseThreadsForCases, replyToResponseThread } from '../../lib/caseCommunications';
+import { fetchApplicantProfileMap, resolveConsistentCaseDetails } from '../../lib/caseDetails';
 import { UnifiedApplicantCaseDetail } from './UnifiedApplicantCaseDetail';
-import { FolderOpen, Bell, Search, Calendar, Check, AlertTriangle, X, Send, ChevronRight, ChevronDown, MessageSquare, Eye, Pencil, Printer, RefreshCw, Lock, Plus, Trash2, Paperclip, Download, FileText, Info, ClipboardList, LayoutGrid, LayoutList } from 'lucide-react';
+import { FolderOpen, Bell, Search, Calendar, Check, AlertTriangle, X, Send, ChevronRight, ChevronDown, ChevronUp, MessageSquare, Eye, Pencil, Printer, RefreshCw, Lock, Plus, Trash2, Paperclip, Download, FileText, Info, ClipboardList, LayoutGrid, LayoutList } from 'lucide-react';
 import ApplicantNav from './ApplicantNav';
 import { LinkFolderModal } from '../modals/LinkFolderModal';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
@@ -176,7 +179,7 @@ interface ResponseRequest {
 interface AppInventor { name: string; email: string; contribution: string; royaltyShare: number; }
 
 interface Application {
-  id: string; title: string; ipType: IPType;
+  id: string; dbId?: string; title: string; ipType: IPType;
   submittedDate: string; handler?: string;
   handlerEmail?: string; handlerRole?: string;
   description: string; college: string; department?: string; fundingAgency: string; contactEmail: string;
@@ -234,7 +237,9 @@ const STEPS: Record<IPType, StepDef[]> = {
   'Industrial Design': [
     { positive: 'Submitted', negative: 'Incomplete' },
     { positive: 'Case Handler Assigned', negative: 'For Assignment' },
-    { positive: 'Endorsed to OC', negative: 'Under Review' },
+    { positive: 'Prior Art Search Done', negative: 'Under Evaluation' },
+    { positive: 'Draft Done', negative: 'For Drafting' },
+    { positive: 'Endorsed to OC', negative: 'For Endorsement' },
     { positive: 'Filed for Industrial Design', negative: 'For Filing' },
   ],
 };
@@ -247,7 +252,7 @@ function getStepState(idx: number, cur: number, blocked: boolean): StepState {
 }
 function StepNode({ state }: { state: StepState }) {
   if (state === 'accomplished') return <div className="w-9 h-9 rounded-full bg-[#8d1436] flex items-center justify-center flex-shrink-0 shadow-sm"><Check className="w-4 h-4 text-white stroke-[3]" /></div>;
-  if (state === 'ongoing') return <div className="w-9 h-9 rounded-full border-2 border-[#8d1436] bg-white flex items-center justify-center flex-shrink-0 ring-4 ring-[#8d1436]/20"><div className="w-2.5 h-2.5 rounded-full bg-[#8d1436] animate-pulse" /></div>;
+  if (state === 'ongoing') return <div className="w-9 h-9 rounded-full border-2 border-[#8d1436] bg-white flex items-center justify-center flex-shrink-0 ring-4 ring-[#8d1436]/20"><div className="w-2.5 h-2.5 rounded-full bg-[#8d1436]" /></div>;
   if (state === 'blocked') return <div className="w-9 h-9 rounded-full border-2 border-amber-400 bg-amber-50 flex items-center justify-center flex-shrink-0 ring-4 ring-amber-200"><AlertTriangle className="w-4 h-4 text-amber-500" /></div>;
   return <div className="w-9 h-9 rounded-full border-2 border-gray-200 bg-white flex items-center justify-center flex-shrink-0"><div className="w-2 h-2 rounded-full bg-gray-300" /></div>;
 }
@@ -301,7 +306,7 @@ function ProsStageBar({ app }: { app: Application }) {
             <div className="flex items-center w-full">
               {i > 0 && <div className={`h-0.5 flex-1 ${done || active ? 'bg-[#8d1436]' : 'bg-gray-200'}`} />}
               <div className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 ${done ? 'bg-[#8d1436] shadow-sm' : active ? 'border-2 border-[#8d1436] bg-white ring-4 ring-[#8d1436]/20' : 'border-2 border-gray-200 bg-white'}`}>
-                {done ? <Check className="w-4 h-4 text-white stroke-[3]" /> : active ? <div className="w-2.5 h-2.5 rounded-full bg-[#8d1436] animate-pulse" /> : <div className="w-2 h-2 rounded-full bg-gray-300" />}
+                {done ? <Check className="w-4 h-4 text-white stroke-[3]" /> : active ? <div className="w-2.5 h-2.5 rounded-full bg-[#8d1436]" /> : <div className="w-2 h-2 rounded-full bg-gray-300" />}
               </div>
               {!isLast && <div className={`h-0.5 flex-1 ${done ? 'bg-[#8d1436]' : 'bg-gray-200'}`} />}
             </div>
@@ -334,9 +339,15 @@ function getPasReportForApp(app: Application, reports: Record<string, ApplicantP
   return null;
 }
 
+/**
+ * A PAS report is viewable by the applicant only after:
+ * 1) Admin has approved the handler's PAS request (status === 'approved'), AND
+ * 2) The handler has completed the Prior Art Search step (currentStep >= 3 or already in Prosecution).
+ */
 function isPasApproved(app: Application, reports: Record<string, ApplicantPASReport>): boolean {
-  if (app.ipType !== 'Patent' && app.ipType !== 'Utility Model') return false;
-  return reports[app.id]?.status === 'approved';
+  if (app.ipType !== 'Patent' && app.ipType !== 'Utility Model' && app.ipType !== 'Industrial Design') return false;
+  const pasStepCompleted = app.stage === 'prosecution' || (app.currentStep ?? 0) >= 3;
+  return pasStepCompleted && reports[app.id]?.status === 'approved';
 }
 
 // ── Form definitions ──────────────────────────────────────────────────────────
@@ -550,135 +561,170 @@ export default function ApplicantMyApplications() {
   const [apps, setApps] = useState<Application[]>([]);
   const [loadingApps, setLoadingApps] = useState(true);
 
+  const loadRealApps = useCallback(async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      let user = session?.user ?? null;
+      if (!user) {
+        const res = await supabase.auth.getUser();
+        user = res.data.user ?? null;
+      }
+      if (!user) {
+        setApps([]);
+        return;
+      }
+
+      const { data } = await supabase
+        .from('ip_cases')
+        .select('*')
+        .eq('applicant_id', user.id)
+        .order('created_at', { ascending: false });
+
+      if (data && data.length > 0) {
+        const caseIds = data.map(c => c.id);
+        const handlerIds = data.map(c => c.assigned_handler_id).filter(Boolean);
+
+        const [handlerInfoMap, applicantMap, discRes, progRes, pasRes, threadsMap] = await Promise.all([
+          fetchHandlerNameMap(handlerIds),
+          fetchApplicantProfileMap([user.id]),
+          supabase.from('disclosures').select('*').in('case_id', caseIds),
+          supabase.from('case_progress').select('*').in('case_id', caseIds),
+          supabase.from('pas_reports').select('*').in('case_id', caseIds),
+          fetchResponseThreadsForCases(caseIds),
+        ]);
+
+        const discMap: Record<string, any> = {};
+        (discRes.data || []).forEach(d => { discMap[d.case_id] = d; });
+
+        const progMap: Record<string, number> = {};
+        const prosProgMap: Record<string, number> = {};
+        (progRes.data || []).forEach(p => {
+          if (p.is_completed) {
+            if (p.stage === 'Prosecution') {
+              prosProgMap[p.case_id] = Math.max(prosProgMap[p.case_id] || 0, p.step_index || 0);
+            } else {
+              progMap[p.case_id] = Math.max(progMap[p.case_id] || 0, p.step_index || 0);
+            }
+          }
+        });
+
+        const pasMap: Record<string, ApplicantPASReport> = {};
+        (pasRes.data || []).forEach(pr => {
+          const rep: ApplicantPASReport = {
+            status: pr.status || 'draft',
+            title: pr.content?.title || pr.university,
+            abstract: pr.abstract || pr.content?.abstract,
+            novelty: pr.novelty || pr.content?.novelty,
+            inventiveness: pr.inventiveness || pr.content?.inventiveness,
+            industrialApplicability: pr.industrial_applicability || pr.content?.industrialApplicability,
+            recommendation: pr.recommendation || pr.content?.recommendation,
+            researchers: pr.researchers || pr.content?.researchers,
+            conductedBy: pr.conducted_by || pr.content?.conductedBy,
+            reviewedBy: pr.reviewed_by || pr.content?.reviewedBy,
+            ipcEntries: pr.content?.ipcEntries || [],
+          };
+          pasMap[pr.case_id] = rep;
+          const matchedCase = data.find(c => c.id === pr.case_id);
+          if (matchedCase?.ttbdo_app_no) {
+            pasMap[matchedCase.ttbdo_app_no] = rep;
+          }
+        });
+        setPasReports(prev => ({ ...prev, ...pasMap }));
+
+        const live: Application[] = data.map(c => {
+          const disc = discMap[c.id];
+          const maxCompletedStep = progMap[c.id] || (c.assigned_handler_id ? 2 : 1);
+          const formData = disc?.form_data || {};
+          const details = resolveConsistentCaseDetails(c, formData, applicantMap[user.id]);
+          const hInfo = c.assigned_handler_id ? handlerInfoMap[c.assigned_handler_id] : null;
+          const isCompleted =
+            c.current_stage === 'Complete' ||
+            c.current_stage === 'Completed' ||
+            c.status === 'Granted' ||
+            c.status === 'Registered';
+          const isProsecution = c.current_stage === 'Prosecution' || isCompleted || Boolean(c.ipophl_app_no);
+          const isConverted =
+            (c.title || '').toLowerCase().includes('converted') ||
+            (c.ip_type === 'Utility Model' && isProsecution);
+          return {
+            id: c.ttbdo_app_no || c.id,
+            dbId: c.id,
+            title: c.title,
+            ipType: c.ip_type as IPType,
+            submittedDate: details.dateDisclosed,
+            stage: isProsecution ? 'prosecution' : 'pre-protection',
+            currentStep: isProsecution ? 6 : (maxCompletedStep || 1),
+            applicationNo: c.ipophl_app_no || undefined,
+            filedDate: c.ipophl_app_no ? (c.updated_at ? c.updated_at.split('T')[0] : c.created_at?.split('T')[0]) : undefined,
+            description: details.description,
+            college: details.college,
+            department: details.department,
+            fundingAgency: details.fundingAgency,
+            contactEmail: details.contactEmail || user.email || '',
+            primaryInventor: details.inventorName,
+            secondaryInventors: details.secondaryInventors,
+            handler: hInfo ? hInfo.name : undefined,
+            handlerEmail: hInfo?.email,
+            handlerRole: hInfo?.position,
+            currentProsStage: isCompleted ? 99 : isProsecution ? (prosProgMap[c.id] || 1) : 0,
+            prosStatus: isCompleted ? (c.status || 'Complete') : undefined,
+            isConvertedToUm: isConverted,
+            inventors: formData.inventors || [],
+            hasPublicDisclosure: formData.hasPublicDisclosure,
+            publicDisclosureDate: details.publicDisclosureDate,
+            publicDisclosureDesc: formData.publicDisclosureDesc,
+            folderLink: details.folderLink,
+            responseRequests: threadsMap[c.id] || [],
+          };
+        });
+        setApps(live);
+        setRrSidebarApp(prev => (prev ? live.find(a => a.id === prev.id) ?? prev : null));
+      } else {
+        setApps([]);
+      }
+    } catch (err) {
+      console.warn('Real apps load error:', err);
+      setApps([]);
+    } finally {
+      setLoadingApps(false);
+    }
+  }, []);
+
   useEffect(() => {
-    // Clear any old mock data from local storage
     try {
       localStorage.removeItem('ipasa_applications');
     } catch { }
-
-    async function loadRealApps() {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) {
-          setApps([]);
-          return;
-        }
-        const { data } = await supabase
-          .from('ip_cases')
-          .select('*')
-          .eq('applicant_id', user.id)
-          .order('created_at', { ascending: false });
-
-        if (data && data.length > 0) {
-          const caseIds = data.map(c => c.id);
-
-          // Fetch handlers
-          const handlerIds = data.map(c => c.assigned_handler_id).filter(Boolean);
-          const handlerInfoMap: Record<string, { name: string; email: string; position: string }> = {};
-          if (handlerIds.length > 0) {
-            const { data: handlers } = await supabase.from('profiles').select('id, full_name, email, position').in('id', handlerIds);
-            handlers?.forEach(h => {
-              handlerInfoMap[h.id] = {
-                name: h.full_name || 'Assigned Case Handler',
-                email: h.email || 'ttbdo@up.edu.ph',
-                position: h.position || 'Senior Case Handler',
-              };
-            });
-          }
-
-          // Fetch disclosures
-          const { data: discRows } = await supabase.from('disclosures').select('*').in('case_id', caseIds);
-          const discMap: Record<string, any> = {};
-          discRows?.forEach(d => { discMap[d.case_id] = d; });
-
-          // Fetch progress
-          const { data: progRows } = await supabase.from('case_progress').select('*').in('case_id', caseIds);
-          const progMap: Record<string, number> = {};
-          progRows?.forEach(p => {
-            if (p.is_completed) {
-              progMap[p.case_id] = Math.max(progMap[p.case_id] || 0, p.step_index || 0);
-            }
-          });
-
-          // Fetch PAS reports
-          const { data: pasRows } = await supabase.from('pas_reports').select('*').in('case_id', caseIds);
-          const pasMap: Record<string, ApplicantPASReport> = {};
-          pasRows?.forEach(pr => {
-            const rep: ApplicantPASReport = {
-              status: pr.status || 'draft',
-              title: pr.content?.title || pr.university,
-              abstract: pr.abstract || pr.content?.abstract,
-              novelty: pr.novelty || pr.content?.novelty,
-              inventiveness: pr.inventiveness || pr.content?.inventiveness,
-              industrialApplicability: pr.industrial_applicability || pr.content?.industrialApplicability,
-              recommendation: pr.recommendation || pr.content?.recommendation,
-              researchers: pr.researchers || pr.content?.researchers,
-              conductedBy: pr.conducted_by || pr.content?.conductedBy,
-              reviewedBy: pr.reviewed_by || pr.content?.reviewedBy,
-              ipcEntries: pr.content?.ipcEntries || [],
-            };
-            pasMap[pr.case_id] = rep;
-            const matchedCase = data.find(c => c.id === pr.case_id);
-            if (matchedCase?.ttbdo_app_no) {
-              pasMap[matchedCase.ttbdo_app_no] = rep;
-            }
-          });
-          setPasReports(prev => ({ ...prev, ...pasMap }));
-
-          const live: Application[] = data.map(c => {
-            const disc = discMap[c.id];
-            const maxCompletedStep = progMap[c.id] || (c.assigned_handler_id ? 2 : 1);
-            const formData = disc?.form_data || {};
-            const hInfo = c.assigned_handler_id ? handlerInfoMap[c.assigned_handler_id] : null;
-            const isCompleted =
-              c.current_stage === 'Complete' ||
-              c.current_stage === 'Completed' ||
-              c.status === 'Granted' ||
-              c.status === 'Registered';
-            const isProsecution = c.current_stage === 'Prosecution' || isCompleted || Boolean(c.ipophl_app_no);
-            const isConverted =
-              (c.title || '').toLowerCase().includes('converted') ||
-              (c.ip_type === 'Utility Model' && isProsecution);
-            return {
-              id: c.ttbdo_app_no || c.id,
-              title: c.title,
-              ipType: c.ip_type as IPType,
-              submittedDate: c.created_at ? c.created_at.split('T')[0] : new Date().toISOString().split('T')[0],
-              stage: isProsecution ? 'prosecution' : 'pre-protection',
-              currentStep: isProsecution ? 6 : (maxCompletedStep || 1),
-              applicationNo: c.ipophl_app_no || undefined,
-              filedDate: c.ipophl_app_no ? (c.updated_at ? c.updated_at.split('T')[0] : c.created_at?.split('T')[0]) : undefined,
-              description: formData.description || c.title,
-              college: formData.college || 'University of the Philippines Los Baños',
-              department: formData.department || undefined,
-              fundingAgency: formData.fundingSource || 'University Funds',
-              contactEmail: user.email || 'applicant@up.edu.ph',
-              handler: hInfo ? hInfo.name : undefined,
-              handlerEmail: hInfo?.email,
-              handlerRole: hInfo?.position,
-              currentProsStage: isCompleted ? 99 : isProsecution ? 1 : 0,
-              prosStatus: isCompleted ? (c.status || 'Complete') : undefined,
-              isConvertedToUm: isConverted,
-              inventors: formData.inventors || [],
-              hasPublicDisclosure: formData.hasPublicDisclosure,
-              publicDisclosureDate: formData.publicDisclosureDate,
-              publicDisclosureDesc: formData.publicDisclosureDesc,
-              responseRequests: [],
-            };
-          });
-          setApps(live);
-        } else {
-          setApps([]);
-        }
-      } catch (err) {
-        console.warn('Real apps load error:', err);
-        setApps([]);
-      } finally {
-        setLoadingApps(false);
-      }
-    }
     loadRealApps();
-  }, []);
+
+    const onFocus = () => { loadRealApps(); };
+    window.addEventListener('focus', onFocus);
+
+    const { data: authSub } = supabase.auth.onAuthStateChange(() => {
+      loadRealApps();
+    });
+
+    const channel = supabase
+      .channel('applicant_ip_cases_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ip_cases' }, () => {
+        loadRealApps();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_threads' }, () => {
+        loadRealApps();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_progress' }, () => {
+        loadRealApps();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pas_reports' }, () => {
+        loadRealApps();
+      })
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      authSub.subscription.unsubscribe();
+      supabase.removeChannel(channel);
+    };
+  }, [loadRealApps, location.key]);
   const [search, setSearch] = useState('');
   const [filterStage, setFilterStage] = useState<StageFilter>('All');
   const [rrSidebarApp, setRrSidebarApp] = useState<Application | null>(null);
@@ -733,9 +779,10 @@ export default function ApplicantMyApplications() {
   const updateEditInventor = (idx: number, field: keyof AppInventor, value: string | number) =>
     setEditInventors(prev => prev.map((inv, i) => i === idx ? { ...inv, [field]: value } : inv));
 
-  const handleSaveEdit = () => {
+  const handleSaveEdit = async () => {
     if (!editApp) return;
-    setApps(prev => prev.map(a => a.id === editApp.id ? {
+    const editedId = editApp.id;
+    setApps(prev => prev.map(a => a.id === editedId ? {
       ...a,
       title: editTitle, description: editDescription, contactEmail: editContactEmail,
       fundingAgency: editFundingAgency,
@@ -745,7 +792,37 @@ export default function ApplicantMyApplications() {
       inventors: editInventors,
       editUsed: true,
     } : a));
-    setRedownloadPrompt(editApp.id);
+    try {
+      const { data: caseRow } = await supabase
+        .from('ip_cases')
+        .update({ title: editTitle, updated_at: new Date().toISOString() })
+        .or(`ttbdo_app_no.eq.${editedId},id.eq.${editedId}`)
+        .select('id')
+        .maybeSingle();
+      if (caseRow?.id) {
+        await supabase
+          .from('disclosures')
+          .update({
+            form_data: {
+              title: editTitle,
+              description: editDescription,
+              contactEmail: editContactEmail,
+              fundingSource: editFundingAgency,
+              hasPublicDisclosure: editHasPublicDisclosure,
+              publicDisclosureDate: editHasPublicDisclosure === 'yes' ? editPublicDisclosureDate : undefined,
+              publicDisclosureDesc: editHasPublicDisclosure === 'yes' ? editPublicDisclosureDesc : undefined,
+              inventors: editInventors,
+              primaryInventor: editInventors[0]?.name || editApp.primaryInventor,
+              college: editApp.college,
+              department: editApp.department,
+            },
+            is_editable: false,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('case_id', caseRow.id);
+      }
+    } catch {}
+    setRedownloadPrompt(editedId);
     setEditApp(null);
   };
 
@@ -757,14 +834,27 @@ export default function ApplicantMyApplications() {
 
   const pendingRRCount = apps.reduce((sum, a) => sum + (a.responseRequests ?? []).filter(r => r.status === 'pending' || r.status === 'active').length, 0);
 
-  const handleReplySubmit = (appId: string, rrId: string, text: string, attachmentName?: string) => {
-    const reply: ResponseReply = { id: `rpl-${Date.now()}`, author: 'applicant', text, date: new Date().toISOString(), attachmentName };
-    setApps(prev => prev.map(a => a.id === appId ? {
+  const handleReplySubmit = async (appId: string, rrId: string, text: string, attachmentName?: string) => {
+    const targetApp = apps.find(a => a.id === appId);
+    const saved = targetApp?.dbId
+      ? await replyToResponseThread(targetApp.dbId, rrId, 'applicant', text, attachmentName)
+      : null;
+    const reply: ResponseReply = saved ?? {
+      id: `rpl-${Date.now()}`,
+      author: 'applicant',
+      text,
+      date: new Date().toISOString(),
+      attachmentName,
+    };
+    const applyPatch = (a: Application): Application => ({
       ...a,
-      responseRequests: (a.responseRequests ?? []).map(r => r.id === rrId ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), reply] } : r),
-      // Section 3: auto-add attachment to folder
+      responseRequests: (a.responseRequests ?? []).map(r =>
+        r.id === rrId ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), reply] } : r
+      ),
       attachedFiles: attachmentName ? [...(a.attachedFiles ?? []), attachmentName] : a.attachedFiles,
-    } : a));
+    });
+    setApps(prev => prev.map(a => (a.id === appId ? applyPatch(a) : a)));
+    setRrSidebarApp(prev => (prev && prev.id === appId ? applyPatch(prev) : prev));
   };
 
   return (
@@ -925,7 +1015,7 @@ export default function ApplicantMyApplications() {
                             >
                               <Eye className="w-3.5 h-3.5" />
                             </button>
-                            {(app.ipType === 'Patent' || app.ipType === 'Utility Model') && isPasApproved(app, pasReports) && (
+                            {(app.ipType === 'Patent' || app.ipType === 'Utility Model' || app.ipType === 'Industrial Design') && isPasApproved(app, pasReports) && (
                               <button
                                 type="button"
                                 onClick={() => setViewPasApp(app)}
@@ -994,13 +1084,6 @@ export default function ApplicantMyApplications() {
                                 prosStatus: app.prosStatus,
                                 isConvertedToUm: app.isConvertedToUm,
                               }}
-                              isPasApproved={isPasApproved(app, pasReports)}
-                              isEditable={app.stage === 'pre-protection' && !app.handler}
-                              onOpenPAS={() => setViewPasApp(app)}
-                              onOpenFolder={() => setFolderApp(app)}
-                              onPreviewForms={() => setPreviewFormsApp(app)}
-                              onOpenThreads={() => setRrSidebarApp(app)}
-                              onEdit={() => openEdit(app)}
                             />
                           </td>
                         </tr>
@@ -1070,43 +1153,44 @@ export default function ApplicantMyApplications() {
                       prosStatus: app.prosStatus,
                       isConvertedToUm: app.isConvertedToUm,
                     }}
-                    isPasApproved={isPasApproved(app, pasReports)}
-                    isEditable={app.stage === 'pre-protection' && !app.handler}
-                    onOpenPAS={() => setViewPasApp(app)}
-                    onOpenFolder={() => setFolderApp(app)}
-                    onPreviewForms={() => setPreviewFormsApp(app)}
-                    onOpenThreads={() => setRrSidebarApp(app)}
-                    onEdit={() => openEdit(app)}
                   />
 
-                  {/* Collapsible details toggle */}
+                  {/* Collapsible details toggle (matches Admin & Case Handler UI) */}
                   <div className="border-t border-gray-100">
                     <button onClick={() => toggleDetails(app.id)} className="w-full flex items-center justify-between px-8 py-3 text-xs text-gray-500 hover:bg-gray-50 transition-colors font-medium">
-                      <span className="flex items-center gap-1.5">{expandedDetails.has(app.id) ? <ChevronRight className="w-3.5 h-3.5 rotate-90" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                        {expandedDetails.has(app.id) ? 'Hide Details' : 'Show Submission & Case Details'}
+                      <span className="flex items-center gap-1.5">{expandedDetails.has(app.id) ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        {expandedDetails.has(app.id) ? 'Hide Details' : 'Show Inventor & Case Details'}
                       </span>
                       {!expandedDetails.has(app.id) && <span className="text-[10px] text-gray-400">Click to expand</span>}
                     </button>
                   </div>
                   {expandedDetails.has(app.id) && (
-                    <div className="px-8 py-4 border-t border-gray-100">
-                      <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Submission Details</h4>
-                      <div className="grid grid-cols-2 gap-x-8 gap-y-3">
-                        <div><p className="text-xs text-gray-400">College / Unit</p><p className="text-sm text-gray-900">{app.college}</p></div>
-                        {app.department && <div><p className="text-xs text-gray-400">Department / Institute</p><p className="text-sm text-gray-900">{app.department}</p></div>}
-                        <div><p className="text-xs text-gray-400">Date Submitted</p><p className="text-sm text-gray-900">{new Date(app.submittedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</p></div>
-                        <div><p className="text-xs text-gray-400">Public Disclosure Date</p><p className="text-sm text-gray-900">{app.publicDisclosureDate ? new Date(app.publicDisclosureDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : <span className="text-gray-400">N/A</span>}</p></div>
-                        <div><p className="text-xs text-gray-400">Funding Agency</p><p className="text-sm text-gray-900">{app.fundingAgency}</p></div>
-                        <div><p className="text-xs text-gray-400">Contact Email</p><p className="text-sm text-gray-900">{app.contactEmail}</p></div>
+                    <div className="px-8 py-6 grid grid-cols-1 md:grid-cols-2 gap-6 border-t border-gray-100">
+                      <div>
+                        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Inventor Details</h4>
+                        <div className="space-y-2">
+                          {app.primaryInventor && <div><p className="text-xs text-gray-400">Name</p><p className="text-sm font-medium text-gray-900">{app.primaryInventor}</p></div>}
+                          <div><p className="text-xs text-gray-400">College</p><p className="text-sm text-gray-900">{app.college}</p></div>
+                          {app.department && <div><p className="text-xs text-gray-400">Department</p><p className="text-sm text-gray-900">{app.department}</p></div>}
+                        </div>
+                      </div>
+                      <div>
+                        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Processing Information</h4>
+                        <div className="space-y-2">
+                          <div><p className="text-xs text-gray-400">Submission Date</p><p className="text-sm font-medium text-gray-900">{new Date(app.submittedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</p></div>
+                          <div><p className="text-xs text-gray-400">Public Disclosure Date</p><p className="text-sm text-gray-900">{app.publicDisclosureDate ? new Date(app.publicDisclosureDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : <span className="text-gray-400 italic">Not specified</span>}</p></div>
+                          <div><p className="text-xs text-gray-400">Funding Agency</p><p className="text-sm text-gray-900">{app.fundingAgency}</p></div>
+                          <div><p className="text-xs text-gray-400">Contact Email</p><p className="text-sm text-gray-900">{app.contactEmail}</p></div>
+                        </div>
                       </div>
                       {app.description && (
-                        <div className="mt-4 pt-4 border-t border-gray-100">
+                        <div className="md:col-span-2 border-t border-gray-100 pt-4">
                           <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wide mb-1">Description</p>
                           <p className="text-sm text-gray-700 leading-relaxed">{app.description}</p>
                         </div>
                       )}
                       {app.secondaryInventors?.length ? (
-                        <div className="mt-4 pt-4 border-t border-gray-100">
+                        <div className="md:col-span-2 border-t border-gray-100 pt-4">
                           <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wide mb-2">Secondary Inventors</p>
                           <div className="flex flex-wrap gap-2">
                             {app.secondaryInventors.map((n, i) => <span key={i} className="text-xs text-gray-700 bg-gray-100 px-2.5 py-1 rounded-full">{n}</span>)}
@@ -1146,8 +1230,8 @@ export default function ApplicantMyApplications() {
                       <Eye className="w-3.5 h-3.5 text-[#8d1436]" /> Preview Forms
                     </button>
 
-                    {/* View PAS Report — visible after Prior Art Search step is approved */}
-                    {(app.ipType === 'Patent' || app.ipType === 'Utility Model') && isPasApproved(app, pasReports) && (
+                    {/* View PAS Report — visible only after Admin approval AND handler completes PAS step */}
+                    {(app.ipType === 'Patent' || app.ipType === 'Utility Model' || app.ipType === 'Industrial Design') && isPasApproved(app, pasReports) && (
                       <button onClick={() => setViewPasApp(app)} className="flex items-center gap-1.5 px-3 py-2 bg-green-50 border border-green-300 text-green-700 rounded-lg hover:bg-green-100 transition-colors text-xs font-medium">
                         <ClipboardList className="w-3.5 h-3.5" /> View PAS Report
                       </button>
@@ -1308,8 +1392,6 @@ export default function ApplicantMyApplications() {
                                     const attachName = replyFiles[0]?.name;
                                     const prefixedAttachName = attachName ? prefixResponseFile(attachName, replyId, rrSidebarApp.id) : undefined;
                                     handleReplySubmit(rrSidebarApp.id, req.id, replyText.trim(), prefixedAttachName);
-                                    const newReply: ResponseReply = { id: replyId, author: 'applicant', text: replyText.trim(), date: new Date().toISOString(), attachmentName: prefixedAttachName };
-                                    setRrSidebarApp(prev => prev ? { ...prev, responseRequests: (prev.responseRequests ?? []).map(r => r.id === req.id ? { ...r, status: 'active' as const, thread: [...(r.thread ?? []), newReply] } : r) } : null);
                                     if (replyFiles[0]) { const url = URL.createObjectURL(replyFiles[0]); setFileUrlMap(prev => ({ ...prev, ...(attachName ? { [attachName]: url } : {}), ...(prefixedAttachName ? { [prefixedAttachName]: url } : {}) })); }
                                     setReplyingToId(null); setReplyText(''); setReplyFiles([]);
                                   }, { confirmLabel: 'Send Reply' })}

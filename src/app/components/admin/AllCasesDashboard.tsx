@@ -1,5 +1,14 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
+import { fetchSystemCaseHandlers, fetchHandlerNameMap } from '../../lib/handlers';
+import {
+  fetchRemarksForCases,
+  createCaseRemark,
+  replyToCaseRemark,
+  markCaseRemarkRead,
+  markCaseRemarkResolved,
+} from '../../lib/caseCommunications';
+import { fetchApplicantProfileMap, resolveConsistentCaseDetails } from '../../lib/caseDetails';
 import { Search, Filter, ExternalLink, MessageSquare, FolderOpen } from 'lucide-react';
 import AdminNav from './AdminNav';
 import { UnifiedRemarksModal, UnifiedRemark, UnifiedRemarkReply } from '../modals/UnifiedRemarksModal';
@@ -21,26 +30,53 @@ const TYPE_COLORS: Record<string, string> = { Patent: 'bg-blue-100 text-blue-800
 
 export default function AllCasesDashboard() {
   const [cases, setCases] = useState<AllCase[]>([]);
+  const [systemHandlers, setSystemHandlers] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function fetchCases() {
       try {
-        const { data } = await supabase.from('ip_cases').select('*').order('created_at', { ascending: false });
+        const [handlerList, casesRes] = await Promise.all([
+          fetchSystemCaseHandlers(),
+          supabase.from('ip_cases').select('*').order('created_at', { ascending: false }),
+        ]);
+        setSystemHandlers(handlerList.map(h => h.name));
+
+        const data = casesRes.data;
         if (data && data.length > 0) {
-          const mapped: AllCase[] = data.map((row) => ({
-            id: row.id,
-            applicationNo: row.ttbdo_app_no || row.ipophl_app_no || row.id.slice(0, 8),
-            title: row.title,
-            ipType: (row.ip_type || 'Patent') as any,
-            caseHandler: row.assigned_handler_id ? 'Assigned Handler' : 'Unassigned',
-            inventorName: 'UPLB Researcher',
-            college: 'College of Agriculture and Food Science',
-            department: 'Institute of Crop Science',
-            dateDisclosed: row.created_at ? row.created_at.split('T')[0] : '2026-01-01',
-            status: row.status === 'Completed' ? 'Completed' : 'Ongoing',
-            currentStage: row.current_stage || 'Pre-Protection',
-          }));
+          const caseIds = data.map(r => r.id);
+          const handlerIds = data.map(r => r.assigned_handler_id).filter(Boolean);
+          const applicantIds = data.map(r => r.applicant_id).filter(Boolean);
+          const [handlerMap, applicantMap, discRes, remarksMap] = await Promise.all([
+            fetchHandlerNameMap(handlerIds),
+            fetchApplicantProfileMap(applicantIds),
+            supabase.from('disclosures').select('case_id, form_data').in('case_id', caseIds),
+            fetchRemarksForCases(caseIds),
+          ]);
+          const discMap: Record<string, any> = {};
+          (discRes.data || []).forEach(d => { discMap[d.case_id] = d.form_data || {}; });
+
+          const mapped: AllCase[] = data.map((row) => {
+            const fd = discMap[row.id] || {};
+            const details = resolveConsistentCaseDetails(row, fd, row.applicant_id ? applicantMap[row.applicant_id] : null);
+            const hInfo = row.assigned_handler_id ? handlerMap[row.assigned_handler_id] : null;
+            const isComplete = row.current_stage === 'Complete' || row.current_stage === 'Completed' || row.status === 'Granted' || row.status === 'Registered' || row.status === 'Completed';
+            return {
+              id: row.id,
+              applicationNo: row.ipophl_app_no || row.ttbdo_app_no || row.id.slice(0, 8),
+              title: row.title,
+              ipType: (row.ip_type || 'Patent') as any,
+              caseHandler: hInfo ? hInfo.name : 'Unassigned',
+              inventorName: details.inventorName,
+              college: details.college,
+              department: details.department,
+              dateDisclosed: details.dateDisclosed,
+              status: isComplete ? 'Completed' : 'Ongoing',
+              currentStage: !row.assigned_handler_id ? 'Unassigned' : (row.current_stage || 'Pre-Protection'),
+              folderLink: details.folderLink,
+              unifiedRemarks: remarksMap[row.id] || [],
+            };
+          });
           setCases(mapped);
         } else {
           setCases([]);
@@ -60,7 +96,8 @@ export default function AllCasesDashboard() {
   const [filterCollege, setFilterCollege] = useState('All');
   const [remarksCase, setRemarksCase] = useState<AllCase | null>(null);
 
-  const availableDepartments = filterCollege === 'All' ? [] : [...new Set(mockAllCases.filter(c => c.college === filterCollege).map(c => c.department))].sort();
+  const liveColleges = [...new Set(cases.map(c => c.college).filter(Boolean))].sort();
+  const availableDepartments = filterCollege === 'All' ? [] : [...new Set(cases.filter(c => c.college === filterCollege).map(c => c.department).filter(Boolean))].sort();
   const [filterDepartment, setFilterDepartment] = useState('All');
 
   const IP_TYPES = ['Patent', 'Utility Model', 'Industrial Design', 'Trademark', 'Copyright'];
@@ -76,22 +113,28 @@ export default function AllCasesDashboard() {
     return matchSearch && matchType && matchStatus && matchHandler && matchCollege && matchDepartment;
   });
 
-  const handleAddRemark = (id: string, remark: UnifiedRemark) => {
-    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), remark] } : c));
-    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), remark] } : null);
+  const handleAddRemark = async (id: string, remark: UnifiedRemark) => {
+    const saved = await createCaseRemark(id, 'admin', remark.text, remark.attachmentName);
+    const finalRemark = saved ? { ...saved, fileUrl: remark.fileUrl } : remark;
+    setCases(prev => prev.map(c => c.id === id ? { ...c, unifiedRemarks: [...(c.unifiedRemarks ?? []), finalRemark] } : c));
+    if (remarksCase?.id === id) setRemarksCase(prev => prev ? { ...prev, unifiedRemarks: [...(prev.unifiedRemarks ?? []), finalRemark] } : null);
   };
   const handleMarkResolved = (id: string, remarkId: string) => {
-    const patch = (c: AllCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true } : r) });
+    markCaseRemarkResolved(remarkId);
+    const patch = (c: AllCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, resolved: true, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
   const handleMarkRead = (id: string, remarkId: string) => {
+    markCaseRemarkRead(remarkId);
     const patch = (c: AllCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, read: true } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
-  const handleAddReply = (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
-    const patch = (c: AllCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), reply] } : r) });
+  const handleAddReply = async (id: string, remarkId: string, reply: UnifiedRemarkReply) => {
+    const saved = await replyToCaseRemark(id, remarkId, 'admin', reply.text, reply.attachmentName);
+    const finalReply = saved ? { ...saved, fileUrl: reply.fileUrl } : reply;
+    const patch = (c: AllCase) => ({ ...c, unifiedRemarks: (c.unifiedRemarks ?? []).map(r => r.id === remarkId ? { ...r, replies: [...(r.replies ?? []), finalReply] } : r) });
     setCases(prev => prev.map(c => c.id === id ? patch(c) : c));
     if (remarksCase?.id === id) setRemarksCase(prev => prev ? patch(prev) : null);
   };
@@ -126,11 +169,11 @@ export default function AllCasesDashboard() {
               </select>
               <select value={filterHandler} onChange={e => setFilterHandler(e.target.value)} className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm">
                 <option value="All">All Case Handlers</option>
-                {ALL_HANDLERS.map(h => <option key={h} value={h}>{h}</option>)}
+                {systemHandlers.map(h => <option key={h} value={h}>{h}</option>)}
               </select>
               <select value={filterCollege} onChange={e => { setFilterCollege(e.target.value); setFilterDepartment('All'); }} className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm max-w-[220px]">
                 <option value="All">All Colleges</option>
-                {ALL_COLLEGES.map(c => <option key={c} value={c}>{c}</option>)}
+                {liveColleges.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
               {filterCollege !== 'All' && (
                 <select value={filterDepartment} onChange={e => setFilterDepartment(e.target.value)} className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm max-w-[220px]">

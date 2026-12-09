@@ -1,18 +1,8 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { X, ArrowRightLeft, AlertCircle } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "./ConfirmDialog";
-
-const ALL_HANDLERS = [
-  "Ana Reyes",
-  "Nathan Felipe Cruz",
-  "Samuel Mendoza",
-  "Maria Santos",
-  "Katrina Mercado",
-  "Anna Maria Garcia",
-  "Carlos Mendoza",
-  "Tristan Perez-Navarro",
-];
+import { fetchSystemCaseHandlers, SystemCaseHandler } from "../../lib/handlers";
 
 interface TransferHandlerModalProps {
   isOpen: boolean;
@@ -20,9 +10,10 @@ interface TransferHandlerModalProps {
   caseId: string;
   caseTitle: string;
   currentHandler: string;
-  onTransfer: (id: string, newHandler: string, reason: string) => void;
+  onTransfer: (id: string, newHandlerName: string, reason: string, newHandlerId?: string) => void;
 }
 
+/** Modal used by Admin and OIC to transfer an assigned case to another active Case Handler. */
 export function TransferHandlerModal({
   isOpen,
   onClose,
@@ -31,27 +22,38 @@ export function TransferHandlerModal({
   currentHandler,
   onTransfer,
 }: TransferHandlerModalProps) {
-  const [newHandler, setNewHandler] = useState("");
+  const [handlers, setHandlers] = useState<SystemCaseHandler[]>([]);
+  const [newHandlerId, setNewHandlerId] = useState("");
   const [reason, setReason] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    fetchSystemCaseHandlers().then(list => {
+      if (active) setHandlers(list);
+    });
+    return () => { active = false; };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
-  const available = ALL_HANDLERS.filter(h => h !== currentHandler);
+  const available = handlers.filter(h => h.name !== currentHandler);
+  const selected = available.find(h => h.id === newHandlerId);
 
   const handleSubmit = () => {
-    if (!newHandler) { toast.error("Please select a handler"); return; }
+    if (!selected) { toast.error("Please select a handler"); return; }
     if (!reason.trim()) { toast.error("Please provide a reason for transfer"); return; }
     setIsSubmitting(true);
-    setTimeout(() => {
-      onTransfer(caseId, newHandler, reason);
-      toast.success(`Case transferred to ${newHandler}`);
-      setIsSubmitting(false);
-      setNewHandler("");
-      setReason("");
-      onClose();
-    }, 500);
+    Promise.resolve(onTransfer(caseId, selected.name, reason, selected.id))
+      .finally(() => {
+        toast.success(`Case transferred to ${selected.name}`);
+        setIsSubmitting(false);
+        setNewHandlerId("");
+        setReason("");
+        onClose();
+      });
   };
 
   return (
@@ -77,7 +79,7 @@ export function TransferHandlerModal({
           {/* Current handler */}
           <div className="flex items-center gap-3 bg-gray-50 rounded-xl px-4 py-3">
             <div className="w-8 h-8 rounded-full bg-[#8d1436] flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
-              {currentHandler.split(" ").map(n => n[0]).slice(0, 2).join("")}
+              {currentHandler.split(" ").map(n => n[0]).filter(Boolean).slice(0, 2).join("").toUpperCase() || "CH"}
             </div>
             <div>
               <p className="text-xs text-gray-400">Current handler</p>
@@ -93,12 +95,16 @@ export function TransferHandlerModal({
           <div>
             <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wide mb-2">Transfer to</label>
             <select
-              value={newHandler}
-              onChange={e => setNewHandler(e.target.value)}
+              value={newHandlerId}
+              onChange={e => setNewHandlerId(e.target.value)}
               className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] bg-white text-sm"
             >
               <option value="">Select new handler...</option>
-              {available.map(h => <option key={h} value={h}>{h}</option>)}
+              {available.map(h => (
+                <option key={h.id} value={h.id}>
+                  {h.name} ({h.activeCases} active)
+                </option>
+              ))}
             </select>
           </div>
 
@@ -124,11 +130,15 @@ export function TransferHandlerModal({
           <button onClick={onClose} className="flex-1 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-100 transition-colors">Cancel</button>
           <button
             onClick={() => {
-              if (!newHandler) { toast.error("Please select a handler"); return; }
+              if (!selected) { toast.error("Please select a handler"); return; }
               if (!reason.trim()) { toast.error("Please provide a reason for transfer"); return; }
-              setConfirmDialog({ title: 'Confirm Transfer', message: `Transfer this case from ${currentHandler} to ${newHandler}? This action will notify the new handler and cannot be undone.`, onConfirm: handleSubmit });
+              setConfirmDialog({
+                title: 'Confirm Transfer',
+                message: `Transfer this case from ${currentHandler} to ${selected.name}? This action will notify the new handler and cannot be undone.`,
+                onConfirm: handleSubmit,
+              });
             }}
-            disabled={isSubmitting || !newHandler || !reason.trim()}
+            disabled={isSubmitting || !selected || !reason.trim()}
             className="flex-1 py-2 text-sm font-semibold bg-[#8d1436] text-white rounded-lg hover:bg-[#7a1130] transition-colors disabled:opacity-40"
           >
             {isSubmitting ? "Transferring..." : "Confirm Transfer"}
