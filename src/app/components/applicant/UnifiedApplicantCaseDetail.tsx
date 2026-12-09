@@ -413,44 +413,130 @@ export function UnifiedApplicantCaseDetail({
         {/* ========================================================================= */}
         {activeTab === 'prosecution' && (
           <div>
-            {/* ── Layer 1: Four-Bucket Summary (FR-02) ── */}
+            {/* ── Layer 1: Horizontal Stepper matching Pre-Protection design ── */}
             <div className="mb-6">
-              <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-3">
-                IPOPHL Prosecution Summary
-              </h3>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                {PROSECUTION_SUMMARY_BUCKETS.map((bucketName, bIdx) => {
-                  const isDone = curProsStep >= (bIdx + 1) * 3;
-                  const isOngoing = !isDone && curProsStep >= bIdx * 3;
-                  return (
-                    <div
-                      key={bucketName}
-                      className={`p-4 rounded-xl border transition-all ${
-                        isDone
-                          ? 'bg-blue-50/60 border-blue-200'
-                          : isOngoing
-                          ? 'bg-white border-[#8d1436] ring-2 ring-[#8d1436]/10'
-                          : 'bg-gray-50 border-gray-200 opacity-60'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-[10px] font-bold text-gray-400 uppercase">Bucket 0{bIdx + 1}</span>
-                        {isDone ? (
-                          <Check className="w-4 h-4 text-blue-600" />
-                        ) : isOngoing ? (
-                          <div className="w-2 h-2 rounded-full bg-[#8d1436] animate-pulse" />
-                        ) : null}
-                      </div>
-                      <p className={`text-sm font-bold ${isOngoing ? 'text-[#8d1436]' : 'text-gray-900'}`}>
-                        {bucketName}
-                      </p>
-                      <p className="text-[11px] text-gray-500 mt-1">
-                        {isDone ? 'Milestone Achieved' : isOngoing ? 'Currently in Progress' : 'Pending Prior Steps'}
-                      </p>
-                    </div>
-                  );
-                })}
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                  IPOPHL Prosecution Progress
+                </h3>
+                <span className="text-[11px] text-gray-400 italic">
+                  Click any milestone to view notes &amp; metadata
+                </span>
               </div>
+
+              {(() => {
+                const isAllComplete =
+                  curProsStep >= prosSteps.length ||
+                  app.prosStatus === 'Granted' ||
+                  app.prosStatus === 'Registered' ||
+                  app.prosStatus === 'Complete';
+                const currentProsDef = prosSteps[Math.min(curProsStep, Math.max(prosSteps.length - 1, 0))];
+                const activeBucketIdx = isAllComplete
+                  ? PROSECUTION_SUMMARY_BUCKETS.length
+                  : (currentProsDef?.summaryBucket ?? 0);
+
+                return (
+                  <div className="overflow-x-auto pb-4">
+                    <div className="flex items-start min-w-[540px]">
+                      {PROSECUTION_SUMMARY_BUCKETS.map((bucketName, bIdx) => {
+                        const isAccomplished = isAllComplete || bIdx < activeBucketIdx;
+                        const isCurrent = !isAllComplete && bIdx === activeBucketIdx;
+                        const isLast = bIdx === PROSECUTION_SUMMARY_BUCKETS.length - 1;
+                        const bucketSteps = prosSteps.filter(s => s.summaryBucket === bIdx);
+                        const statusLabel: WorkflowStatus = isAccomplished
+                          ? 'Done'
+                          : isCurrent
+                          ? 'In Progress'
+                          : 'Pending';
+
+                        return (
+                          <div key={bucketName} className="flex-1 flex flex-col items-center relative group">
+                            {/* Connecting Line + Circular Node */}
+                            <div className="flex items-center w-full">
+                              {bIdx > 0 && (
+                                <div
+                                  className={`h-0.5 flex-1 transition-colors ${
+                                    isAllComplete || bIdx <= activeBucketIdx ? 'bg-[#8d1436]' : 'bg-gray-200'
+                                  }`}
+                                />
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedMilestone({
+                                    stepId: bIdx + 1,
+                                    label: bucketName,
+                                    phase: 'prosecution',
+                                    status: statusLabel,
+                                    startedDate: isCurrent || isAccomplished ? (app.filedDate || app.submittedDate) : undefined,
+                                    completedDate: isAccomplished ? (app.filedDate || app.submittedDate) : undefined,
+                                    notes:
+                                      bucketSteps.length > 0
+                                        ? `Covers IPOPHL steps: ${bucketSteps.map(s => s.label).join(', ')}.`
+                                        : undefined,
+                                    updatedBy: app.handler || 'IPOPHL Examiner / TTBDO',
+                                    updatedAt: app.filedDate || app.submittedDate,
+                                  })
+                                }
+                                className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition-transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-[#8d1436] ${
+                                  isAccomplished
+                                    ? 'bg-[#8d1436] text-white shadow-sm'
+                                    : isCurrent
+                                    ? 'bg-white border-2 border-[#8d1436] text-[#8d1436] ring-4 ring-[#8d1436]/20'
+                                    : 'bg-white border-2 border-gray-200 text-gray-300'
+                                }`}
+                              >
+                                {isAccomplished ? (
+                                  <Check className="w-5 h-5 stroke-[2.5]" />
+                                ) : isCurrent ? (
+                                  <div className="w-3 h-3 rounded-full bg-[#8d1436] animate-pulse" />
+                                ) : (
+                                  <span className="text-xs font-bold text-gray-400">{bIdx + 1}</span>
+                                )}
+                              </button>
+
+                              {!isLast && (
+                                <div
+                                  className={`h-0.5 flex-1 transition-colors ${
+                                    isAllComplete || bIdx < activeBucketIdx ? 'bg-[#8d1436]' : 'bg-gray-200'
+                                  }`}
+                                />
+                              )}
+                            </div>
+
+                            {/* Step Labels & Operational Dates */}
+                            <div className="mt-2 text-center max-w-[120px]">
+                              <p
+                                className={`text-[11px] font-semibold leading-tight ${
+                                  isAccomplished
+                                    ? 'text-gray-900'
+                                    : isCurrent
+                                    ? 'text-[#8d1436]'
+                                    : 'text-gray-400'
+                                }`}
+                              >
+                                {bucketName}
+                              </p>
+
+                              {isAccomplished && (
+                                <span className="text-[10px] text-gray-400 block mt-0.5">
+                                  Completed {formatDate(app.filedDate || app.submittedDate)}
+                                </span>
+                              )}
+                              {isCurrent && !isAccomplished && (
+                                <span className="text-[10px] text-[#8d1436] font-semibold block mt-0.5">
+                                  In Progress
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* ── Layer 2: Expandable Full Timeline Control (FR-02) ── */}

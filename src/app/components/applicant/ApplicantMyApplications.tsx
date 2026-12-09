@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, Fragment } from 'react';
 import { useLocation, Link } from 'react-router';
 import { supabase } from '../../lib/supabase';
 import { UnifiedApplicantCaseDetail } from './UnifiedApplicantCaseDetail';
-import { FolderOpen, Bell, Search, Calendar, Check, AlertTriangle, X, Send, ChevronRight, MessageSquare, Eye, Pencil, Printer, RefreshCw, Lock, Plus, Trash2, Paperclip, Download, FileText, Info, ClipboardList } from 'lucide-react';
+import { FolderOpen, Bell, Search, Calendar, Check, AlertTriangle, X, Send, ChevronRight, ChevronDown, MessageSquare, Eye, Pencil, Printer, RefreshCw, Lock, Plus, Trash2, Paperclip, Download, FileText, Info, ClipboardList, LayoutGrid, LayoutList } from 'lucide-react';
 import ApplicantNav from './ApplicantNav';
 import { LinkFolderModal } from '../modals/LinkFolderModal';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
@@ -630,14 +630,22 @@ export default function ApplicantMyApplications() {
             const maxCompletedStep = progMap[c.id] || (c.assigned_handler_id ? 2 : 1);
             const formData = disc?.form_data || {};
             const hInfo = c.assigned_handler_id ? handlerInfoMap[c.assigned_handler_id] : null;
-            const isConverted = (c.title || '').toLowerCase().includes('converted') || (c.ip_type === 'Utility Model' && c.current_stage === 'Prosecution');
+            const isCompleted =
+              c.current_stage === 'Complete' ||
+              c.current_stage === 'Completed' ||
+              c.status === 'Granted' ||
+              c.status === 'Registered';
+            const isProsecution = c.current_stage === 'Prosecution' || isCompleted || Boolean(c.ipophl_app_no);
+            const isConverted =
+              (c.title || '').toLowerCase().includes('converted') ||
+              (c.ip_type === 'Utility Model' && isProsecution);
             return {
               id: c.ttbdo_app_no || c.id,
               title: c.title,
               ipType: c.ip_type as IPType,
               submittedDate: c.created_at ? c.created_at.split('T')[0] : new Date().toISOString().split('T')[0],
-              stage: c.current_stage === 'Prosecution' ? 'prosecution' : 'pre-protection',
-              currentStep: c.current_stage === 'Prosecution' ? 6 : (maxCompletedStep || 1),
+              stage: isProsecution ? 'prosecution' : 'pre-protection',
+              currentStep: isProsecution ? 6 : (maxCompletedStep || 1),
               applicationNo: c.ipophl_app_no || undefined,
               filedDate: c.ipophl_app_no ? (c.updated_at ? c.updated_at.split('T')[0] : c.created_at?.split('T')[0]) : undefined,
               description: formData.description || c.title,
@@ -648,7 +656,8 @@ export default function ApplicantMyApplications() {
               handler: hInfo ? hInfo.name : undefined,
               handlerEmail: hInfo?.email,
               handlerRole: hInfo?.position,
-              currentProsStage: c.current_stage === 'Prosecution' ? 1 : 0,
+              currentProsStage: isCompleted ? 99 : isProsecution ? 1 : 0,
+              prosStatus: isCompleted ? (c.status || 'Complete') : undefined,
               isConvertedToUm: isConverted,
               inventors: formData.inventors || [],
               hasPublicDisclosure: formData.hasPublicDisclosure,
@@ -680,6 +689,14 @@ export default function ApplicantMyApplications() {
   const [viewingFile, setViewingFile] = useState<{ name: string; url?: string } | null>(null);
   const [fileUrlMap, setFileUrlMap] = useState<Record<string, string>>({});
   const [expandedDetails, setExpandedDetails] = useState<Set<string>>(new Set());
+  const [compactView, setCompactView] = useState(false);
+  const [expandedCompact, setExpandedCompact] = useState<Set<string>>(new Set());
+  const toggleCompactExpand = (id: string) =>
+    setExpandedCompact(prev => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
   const [folderApp, setFolderApp] = useState<Application | null>(null);
   const [previewFormsApp, setPreviewFormsApp] = useState<Application | null>(null);
   const [pasReports, setPasReports] = useState<Record<string, ApplicantPASReport>>(() => loadApplicantPasReports());
@@ -772,8 +789,8 @@ export default function ApplicantMyApplications() {
           </div>
         )}
 
-        {/* Search + filter */}
-        <div className="bg-white rounded-lg border border-gray-200 shadow-sm p-4 mb-5 flex flex-wrap gap-3">
+        {/* Search + filter + view mode toggle */}
+        <div className="bg-white rounded-lg border border-gray-200 shadow-sm p-4 mb-5 flex flex-wrap gap-3 items-center">
           <div className="flex-1 min-w-[200px] relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
             <input type="text" placeholder="Search by title or case ID..." value={search} onChange={e => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#8d1436]/30 focus:border-[#8d1436] text-sm" />
@@ -782,6 +799,22 @@ export default function ApplicantMyApplications() {
             {(['All', 'Pre-Protection', 'Prosecution'] as StageFilter[]).map(s => (
               <button key={s} onClick={() => setFilterStage(s)} className={`px-4 py-2 text-xs font-medium transition-colors ${filterStage === s ? 'bg-[#8d1436] text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}>{s}</button>
             ))}
+          </div>
+          <div className="flex rounded-lg border border-gray-200 overflow-hidden ml-auto">
+            <button
+              type="button"
+              onClick={() => setCompactView(false)}
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium transition-colors ${!compactView ? 'bg-[#8d1436] text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" /> Cards
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompactView(true)}
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium transition-colors ${compactView ? 'bg-[#8d1436] text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
+            >
+              <LayoutList className="w-3.5 h-3.5" /> Compact
+            </button>
           </div>
         </div>
 
@@ -802,6 +835,181 @@ export default function ApplicantMyApplications() {
             >
               <Plus className="w-4 h-4" /> Submit New Disclosure
             </Link>
+          </div>
+        ) : compactView ? (
+          <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+            <table className="w-full">
+              <thead className="bg-gray-50 border-b border-gray-200">
+                <tr>
+                  <th className="px-4 py-3 w-8"></th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Disclosure</th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider hidden md:table-cell">IP Type</th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider hidden md:table-cell">Phase</th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider hidden lg:table-cell">Case Handler</th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider hidden lg:table-cell">Submitted</th>
+                  <th className="px-4 py-3 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filtered.map(app => {
+                  const activeRRs = (app.responseRequests ?? []).filter(r => r.status === 'pending' || r.status === 'active');
+                  const hasOpenRR = activeRRs.length > 0;
+                  const isRowExpanded = expandedCompact.has(app.id);
+                  const badgeCls = IP_TYPE_BADGE[app.ipType] ?? 'bg-gray-100 text-gray-700';
+
+                  return (
+                    <Fragment key={app.id}>
+                      <tr
+                        id={app.id}
+                        onClick={() => toggleCompactExpand(app.id)}
+                        className={`cursor-pointer transition-colors hover:bg-gray-50 ${highlightId === app.id ? 'bg-[#fdf0f3]' : ''}`}
+                      >
+                        <td className="px-4 py-3.5 text-gray-400">
+                          {isRowExpanded ? <ChevronDown className="w-4 h-4 text-[#8d1436]" /> : <ChevronRight className="w-4 h-4" />}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[11px] font-mono font-bold text-[#8d1436]">{app.id}</span>
+                            {app.applicationNo && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                                IPOPHL: {app.applicationNo}
+                              </span>
+                            )}
+                            {hasOpenRR && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-700">
+                                Response Needed
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm font-semibold text-gray-900 mt-0.5 line-clamp-1">{app.title}</p>
+                        </td>
+                        <td className="px-4 py-3.5 hidden md:table-cell">
+                          <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${badgeCls}`}>
+                            {app.ipType}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 hidden md:table-cell">
+                          <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
+                            app.stage === 'prosecution'
+                              ? 'bg-blue-50 text-blue-700 border-blue-200'
+                              : 'bg-[#fdf0f3] text-[#8d1436] border-[#e8b0b0]'
+                          }`}>
+                            {app.stage === 'prosecution' ? (app.prosStatus || 'Prosecution') : 'Pre-Protection'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 hidden lg:table-cell text-xs">
+                          {app.handler ? (
+                            <span className="font-medium text-gray-800">{app.handler}</span>
+                          ) : (
+                            <span className="text-amber-700 font-medium">Awaiting Assignment</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 hidden lg:table-cell text-xs text-gray-500">
+                          {new Date(app.submittedDate).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
+                        </td>
+                        <td className="px-4 py-3.5" onClick={e => e.stopPropagation()}>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setFolderApp(app)}
+                              title="View Folder"
+                              className="p-1.5 rounded-lg border border-gray-200 bg-white text-gray-600 hover:text-[#8d1436] hover:border-[#8d1436]/40 transition-colors"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewFormsApp(app)}
+                              title="Preview Forms"
+                              className="p-1.5 rounded-lg border border-gray-200 bg-white text-gray-600 hover:text-[#8d1436] hover:border-[#8d1436]/40 transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            {(app.ipType === 'Patent' || app.ipType === 'Utility Model') && isPasApproved(app, pasReports) && (
+                              <button
+                                type="button"
+                                onClick={() => setViewPasApp(app)}
+                                title="View Approved PAS Report"
+                                className="p-1.5 rounded-lg border border-green-300 bg-green-50 text-green-700 hover:bg-green-100 transition-colors"
+                              >
+                                <ClipboardList className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {!app.handler && !app.editUsed && (
+                              <button
+                                type="button"
+                                onClick={() => openEdit(app)}
+                                title="Edit Application"
+                                className="p-1.5 rounded-lg border border-[#8d1436]/40 bg-white text-[#8d1436] hover:bg-[#fdf0f3] transition-colors"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setRrSidebarApp(app)}
+                              disabled={(app.responseRequests ?? []).length === 0}
+                              title="Response Threads"
+                              className={`p-1.5 rounded-lg border transition-colors ${
+                                (app.responseRequests ?? []).length === 0
+                                  ? 'border-gray-200 bg-gray-50 text-gray-300 cursor-not-allowed'
+                                  : hasOpenRR
+                                  ? 'border-orange-300 bg-orange-50 text-orange-700 hover:bg-orange-100'
+                                  : 'border-gray-200 bg-white text-gray-600 hover:text-[#8d1436]'
+                              }`}
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {isRowExpanded && (
+                        <tr>
+                          <td colSpan={7} className="p-4 bg-gray-50/70 border-t border-gray-100">
+                            <UnifiedApplicantCaseDetail
+                              app={{
+                                id: app.id,
+                                title: app.title,
+                                description: app.description,
+                                ipType: app.ipType,
+                                stage: app.stage,
+                                applicationNo: app.applicationNo,
+                                ttbdoAppNo: app.id,
+                                submittedDate: app.submittedDate,
+                                filedDate: app.filedDate,
+                                publicDisclosureDate: app.publicDisclosureDate,
+                                college: app.college,
+                                department: app.department,
+                                fundingAgency: app.fundingAgency,
+                                contactEmail: app.contactEmail,
+                                primaryInventor: app.primaryInventor,
+                                secondaryInventors: app.secondaryInventors,
+                                handler: app.handler,
+                                handlerEmail: app.handlerEmail,
+                                handlerRole: app.handlerRole,
+                                currentStep: app.currentStep,
+                                blocked: app.blocked,
+                                blockedReason: app.blockedReason,
+                                currentProsStage: app.currentProsStage,
+                                prosStatus: app.prosStatus,
+                                isConvertedToUm: app.isConvertedToUm,
+                              }}
+                              isPasApproved={isPasApproved(app, pasReports)}
+                              isEditable={app.stage === 'pre-protection' && !app.handler}
+                              onOpenPAS={() => setViewPasApp(app)}
+                              onOpenFolder={() => setFolderApp(app)}
+                              onPreviewForms={() => setPreviewFormsApp(app)}
+                              onOpenThreads={() => setRrSidebarApp(app)}
+                              onEdit={() => openEdit(app)}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : (
           <div className="space-y-5">
