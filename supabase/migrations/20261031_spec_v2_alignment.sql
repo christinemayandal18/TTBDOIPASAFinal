@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS public.user_session_state (
 
 ALTER TABLE public.user_session_state ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users can manage own session state" ON public.user_session_state;
 CREATE POLICY "Users can manage own session state"
   ON public.user_session_state
   FOR ALL
@@ -246,11 +247,13 @@ $$;
 -- ==============================================================================
 
 -- 10.1 IP Cases Policies
+DROP POLICY IF EXISTS "Admins full access to ip_cases" ON public.ip_cases;
 CREATE POLICY "Admins full access to ip_cases"
   ON public.ip_cases
   FOR ALL
   USING (public.fn_get_effective_role(auth.uid()) = 'admin');
 
+DROP POLICY IF EXISTS "Handlers view assigned and open cases" ON public.ip_cases;
 CREATE POLICY "Handlers view assigned and open cases"
   ON public.ip_cases
   FOR SELECT
@@ -259,6 +262,7 @@ CREATE POLICY "Handlers view assigned and open cases"
     AND (assigned_handler_id = auth.uid() OR assigned_handler_id IS NULL)
   );
 
+DROP POLICY IF EXISTS "Handlers update assigned cases" ON public.ip_cases;
 CREATE POLICY "Handlers update assigned cases"
   ON public.ip_cases
   FOR UPDATE
@@ -267,22 +271,26 @@ CREATE POLICY "Handlers update assigned cases"
     AND assigned_handler_id = auth.uid()
   );
 
+DROP POLICY IF EXISTS "Applicants view own cases" ON public.ip_cases;
 CREATE POLICY "Applicants view own cases"
   ON public.ip_cases
   FOR SELECT
   USING (applicant_id = auth.uid());
 
+DROP POLICY IF EXISTS "Applicants create own cases" ON public.ip_cases;
 CREATE POLICY "Applicants create own cases"
   ON public.ip_cases
   FOR INSERT
   WITH CHECK (applicant_id = auth.uid());
 
 -- 10.2 PAS Reports Policies (Including explicit Applicant viewing of approved reports)
+DROP POLICY IF EXISTS "Admins full access to pas_reports" ON public.pas_reports;
 CREATE POLICY "Admins full access to pas_reports"
   ON public.pas_reports
   FOR ALL
   USING (public.fn_get_effective_role(auth.uid()) = 'admin');
 
+DROP POLICY IF EXISTS "Handlers manage own pas_reports" ON public.pas_reports;
 CREATE POLICY "Handlers manage own pas_reports"
   ON public.pas_reports
   FOR ALL
@@ -291,7 +299,8 @@ CREATE POLICY "Handlers manage own pas_reports"
     AND (handler_id = auth.uid() OR conducted_by = auth.uid())
   );
 
--- REQUIREMENT ADD: Applicants can view PAS report once approved by Admin / Handler
+-- Applicants can view PAS report once approved by Admin / Handler
+DROP POLICY IF EXISTS "Applicants view approved pas_reports" ON public.pas_reports;
 CREATE POLICY "Applicants view approved pas_reports"
   ON public.pas_reports
   FOR SELECT
@@ -304,6 +313,7 @@ CREATE POLICY "Applicants view approved pas_reports"
   );
 
 -- 10.3 Case Threads Policies
+DROP POLICY IF EXISTS "Case participants can view case threads" ON public.case_threads;
 CREATE POLICY "Case participants can view case threads"
   ON public.case_threads
   FOR SELECT
@@ -316,6 +326,7 @@ CREATE POLICY "Case participants can view case threads"
     )
   );
 
+DROP POLICY IF EXISTS "Case participants can post to case threads" ON public.case_threads;
 CREATE POLICY "Case participants can post to case threads"
   ON public.case_threads
   FOR INSERT
@@ -331,11 +342,13 @@ CREATE POLICY "Case participants can post to case threads"
   );
 
 -- 10.4 Disclosures Policies
+DROP POLICY IF EXISTS "Admins full access to disclosures" ON public.disclosures;
 CREATE POLICY "Admins full access to disclosures"
   ON public.disclosures
   FOR ALL
   USING (public.fn_get_effective_role(auth.uid()) = 'admin');
 
+DROP POLICY IF EXISTS "Handlers view disclosures of assigned cases" ON public.disclosures;
 CREATE POLICY "Handlers view disclosures of assigned cases"
   ON public.disclosures
   FOR SELECT
@@ -344,17 +357,10 @@ CREATE POLICY "Handlers view disclosures of assigned cases"
     AND case_id IN (SELECT id FROM public.ip_cases WHERE assigned_handler_id = auth.uid())
   );
 
+DROP POLICY IF EXISTS "Applicants manage own disclosures before assignment" ON public.disclosures;
 CREATE POLICY "Applicants manage own disclosures before assignment"
   ON public.disclosures
   FOR ALL
   USING (
     case_id IN (SELECT id FROM public.ip_cases WHERE applicant_id = auth.uid())
   );
-
--- Seed an initial sample case if empty
-INSERT INTO public.ip_cases (ttbdo_app_no, ipophl_app_no, title, ip_type, current_stage, status, due_date)
-VALUES 
-  ('TTBDO-2026-001', '1-2024-500112', 'Novel Biocontrol Agent from Indigenous Philippine Plants', 'Patent', 'Prosecution', 'Active', '2026-11-15'),
-  ('TTBDO-2026-002', '2-2025-001234', 'Modular Cassava Dehusking Machine', 'Utility Model', 'Prosecution', 'Active', '2026-09-30'),
-  ('TTBDO-2026-003', NULL, 'Ergonomic Bamboo Seedling Tray Design', 'Industrial Design', 'Pre-Protection', 'Active', '2026-08-20')
-ON CONFLICT (ttbdo_app_no) DO NOTHING;

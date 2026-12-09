@@ -96,9 +96,7 @@
       "optional": true
     }
   },
-  "pnpm": {
-    "overrides": {
-      "vite": "6.3.5"
-    }
+  "engines": {
+    "node": ">=22.0.0"
   }
 }
