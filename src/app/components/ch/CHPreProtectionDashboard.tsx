@@ -1282,8 +1282,8 @@ export default function CHPreProtectionDashboard() {
                       </div>
                     );
                   })()}
-                  {/* PAS Report Approved note banner for Case Handler */}
-                  {pasReports[case_.id]?.status === 'approved' && (
+                  {/* PAS Report Approved note banner for Case Handler (hidden once PAS step is completed) */}
+                  {pasReports[case_.id]?.status === 'approved' && case_.currentStep <= 2 && (
                     <div className="bg-green-50 border-b border-green-200 px-8 py-3 flex items-center gap-2.5">
                       <CheckCircle2 className="w-4 h-4 text-green-600 flex-shrink-0" />
                       <p className="text-xs text-green-900 font-medium flex-1">

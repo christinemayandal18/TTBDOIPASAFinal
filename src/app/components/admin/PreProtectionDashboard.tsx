@@ -684,8 +684,8 @@ export default function PreProtectionDashboard() {
                       </button>
                     </div>
                   )}
-                  {/* PAS Report approved note banner */}
-                  {pasApproved && (
+                  {/* PAS Report approved note banner (hidden once PAS step is completed) */}
+                  {pasApproved && case_.currentStep <= 2 && (
                     <div className="bg-green-50 border-b border-green-200 px-8 py-2.5 flex items-center gap-2.5">
                       <CheckCircle2 className="w-4 h-4 text-green-600 flex-shrink-0" />
                       <p className="text-xs text-green-900 font-medium flex-1">
